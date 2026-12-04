@@ -65,10 +65,27 @@ class MovieZoneClient {
     }
 
     suspend fun browse(root: String = "movies", page: Int = 1): List<CatalogSection> = withContext(Dispatchers.IO) {
+        if (root == "kids") {
+            // Never mix adult movies into Kids: fetch specifically animation/kids queries
+            val kidsQueries = listOf("Disney", "Pixar", "Minions", "Shrek", "Frozen")
+            val kidsItems = mutableListOf<MediaItem>()
+            val seen = HashSet<String>()
+            for (q in kidsQueries) {
+                try {
+                    val encoded = URLEncoder.encode(q, "UTF-8")
+                    val json = JSONObject(getString("$BASE_API/search?q=$encoded&postType=movies"))
+                    val posts = json.optJSONObject("data")?.optJSONArray("posts") ?: continue
+                    for (i in 0 until posts.length()) {
+                        val parsed = posts.optJSONObject(i)?.let { parsePost(it, "movies") } ?: continue
+                        if (seen.add(parsed.contentId)) kidsItems.add(parsed)
+                    }
+                } catch (_: Exception) {}
+            }
+            return@withContext if (kidsItems.isEmpty()) emptyList() else listOf(CatalogSection("Infantil y Animación", kidsItems))
+        }
         val postType = when (root) {
             "series" -> "tvshows"
             "anime" -> "animes"
-            "kids" -> "movies"
             else -> "movies"
         }
         val url = "$BASE_API/listing/movies?page=$page&orderBy=ID&order=desc&postType=$postType&postsPerPage=36"

@@ -33,12 +33,13 @@ class XuperRepository(context: Context) {
     private val tigreAr = TigreArgentinaClient()
 
     suspend fun getHome(root: String): List<CatalogSection> {
-        return try {
+        val raw = try {
             val sections = magis.home(root)
             if (sections.isNotEmpty()) sections else movieZone.browse(root)
         } catch (_: Exception) {
             movieZone.browse(root)
         }
+        return com.xupertv.androidtv.data.ai.SmartCuratorEngine.enforceTabPurity(root, raw)
     }
 
     suspend fun search(query: String): List<MediaItem> = coroutineScope {

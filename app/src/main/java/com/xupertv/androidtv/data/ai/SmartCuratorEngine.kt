@@ -39,6 +39,153 @@ enum class SmartMood(val id: String, val label: String, val keywords: List<Strin
 
 object SmartCuratorEngine {
 
+    private val animeSignals = listOf(
+        "anime", "shonen", "isekai", "seinen", "shojo", "ova", "manga", "ghibli", "crunchyroll",
+        "dragon ball", "goku", "one piece", "naruto", "boruto", "bleach", "jujutsu", "kaisen",
+        "demon slayer", "kimetsu", "attack on titan", "shingeki", "hero academia", "boku no",
+        "solo leveling", "hunter x hunter", "chainsaw man", "kaiju", "dandadan", "jojo",
+        "fairy tail", "black clover", "death note", "berserk", "tokyo ghoul", "tokyo revengers",
+        "vinland saga", "parasyte", "evangelion", "fullmetal", "alchemist", "frieren", "overlord",
+        "mushoku", "re:zero", "sword art", "slime", "konosuba", "spy x family", "gintama",
+        "horimiya", "kaguya", "bocchi", "oshi no ko", "blue lock", "haikyu", "dr. stone",
+        "mob psycho", "one punch", "sakamoto", "mashle", "wind breaker", "yu-gi-oh", "digimon",
+        "pokemon", "saint seiya", "caballeros del zodiaco", "inuyasha", "sailor moon", "ranma",
+        "akira", "suzume", "your name", "totoro", "chihiro", "kuroko", "slam dunk", "captain tsubasa",
+        "super campeones", "code geass", "steins", "cowboy bebop", "trigun", "hellsing", "cyberpunk edgerunners",
+        "doraemon", "shin chan", "detective conan", "lupin", "beyblade", "bakugan", "gundam", "fate/"
+    )
+
+    private val kidsPositiveSignals = listOf(
+        "infantil", "kids", "ninos", "familia", "familiar", "animacion", "animada", "caricatura",
+        "disney", "pixar", "dreamworks", "illumination", "nickelodeon", "cartoon network",
+        "frozen", "toy story", "cars", "shrek", "minions", "mi villano", "moana", "vaiana",
+        "encanto", "coco", "intensamente", "inside out", "kung fu panda", "mario bros", "sonic",
+        "barbie", "paw patrol", "patrulla canina", "peppa", "bluey", "cocomelon", "mickey",
+        "minnie", "donald", "pluto", "goofy", "winnie", "pooh", "stitch", "lilo", "nemo", "dory",
+        "ratatouille", "wall-e", "up ", "valiente", "brave", "enredados", "tangled", "rapunzel",
+        "cenicienta", "blancanieves", "sirenita", "bella y la bestia", "aladdin", "rey leon",
+        "mulan", "tarzan", "hercules", "bambi", "dumbo", "pinocho", "peter pan", "tinker bell",
+        "madagascar", "era de hielo", "ice age", "rio ", "ferdinand", "sing ", "trolls",
+        "como entrenar a tu dragon", "croods", "jefe en panales", "boss baby", "hotel transylvania",
+        "hotel transilvania", "mascotas", "secret life of pets", "zootopia", "ralph", "big hero",
+        "grandes heroes", "increibles", "incredibles", "monsters inc", "monsters university",
+        "luca", "turning red", "red ", "elemental", "wish", "el gato con botas", "puss in boots",
+        "garfield", "bob esponja", "spongebob", "tom y jerry", "tom and jerry", "looney tunes",
+        "bugs bunny", "scooby", "picapiedra", "ben 10", "gumball", "hora de aventura",
+        "un show mas", "jovenes titanes", "teen titans", "miraculous", "ladybug", "pj masks",
+        "masha y el oso", "pocoyo", "plim plim", "granja de zenon", "blanca nieves", "lego ",
+        "tortugas ninja", "pitufos", "smurfs", "alvin", "paddington", "clifford", "el lorax",
+        "grinch", "polar express", "snoopy", "charlie brown", "totoro", "ponyo", "pokemon",
+        "doraemon", "heidi", "candy", "chavo animado", "robot salvaje", "wild robot", "mufasa",
+        "paddington", "dog man", "hombre perro", "wallace", "gromit", "chicken run", "pollitos"
+    )
+
+    private val kidsBlocklist = listOf(
+        "terror", "horror", "miedo", "conjuro", "anabelle", "annabelle", "monja", "exorcista",
+        "saw ", "el juego del miedo", "scream", "alien", "depredador", "predator", "zombie",
+        "walking dead", "diablo", "infierno", "hell", "pesadilla", "asesino", "killer", "murder",
+        "masacre", "matanza", "sangre", "blood", "gore", "slasher", "sinister", "insidious",
+        "dracula", "vampiro", "narcos", "cartel", "mafia", "sicario", "crimen", "crime",
+        "deadpool", "john wick", "territorio salvaje", "hermanastra fea", "fifty shades",
+        "sombras de grey", "365 dias", "erotic", "sexo", "+18", "adulto", "adult", "hentai",
+        "ecchi", "berserk", "chainsaw man", "tokyo ghoul", "death note", "attack on titan",
+        "shingeki", "jujutsu", "goblin slayer", "hellsing", "parasyte", "vinland", "cyberpunk",
+        "breaking bad", "euphoria", "game of thrones", "juego de tronos", "boys", "peaky blinders",
+        "sopranos", "el padrino", "scarface", "hannibal", "dexter", "dahmer", "squid game",
+        "juego del calamar", "black mirror", "american horror", "evil dead", "chucky", "it ",
+        "eso ", "terrifier", "smile", "sonrie", "nosferatu", "longlegs", "hereditary", "midsommar",
+        "venganza", "francotirador", "guerra", "war ", "rambo", "gladiador", "sicario", "drogas"
+    )
+
+    private val westernNonAnimeBlocklist = listOf(
+        "peppa", "paw patrol", "bluey", "cocomelon", "betty", "fea", "novela", "telenovela",
+        "narcos", "breaking bad", "stranger things", "game of thrones", "walking dead",
+        "john wick", "rapido y furioso", "fast ", "conjuro", "anabelle", "barbie", "simpson",
+        "family guy", "friends", "office", "chavo", "caracol", "rcn", "telemundo", "univision",
+        "la rosa", "reina del sur", "pasion de gavilanes", "sin senos", "senor de los cielos"
+    )
+
+    private val seriesTitleRegex = Regex("""(?i)\b(t\d+|temporada\s*\d+|season\s*\d+|s\d+e\d+|capitulo|episodio)\b""")
+
+    fun isLikelyAnime(item: MediaItem, sectionTitle: String = ""): Boolean {
+        if (item.contentId.startsWith("mz_animes_")) return true
+        val normTitle = normalize(item.title)
+        val normSec = normalize(sectionTitle)
+        if (westernNonAnimeBlocklist.any { normTitle.contains(it) }) return false
+        if (animeSignals.any { normTitle.contains(it) }) return true
+        if (normSec.contains("anime") || normSec.contains("shonen") || normSec.contains("isekai") || normSec.contains("seinen")) {
+            return true
+        }
+        return false
+    }
+
+    fun isSafeForKids(item: MediaItem, sectionTitle: String = ""): Boolean {
+        val norm = normalize("${item.title} $sectionTitle")
+        if (kidsBlocklist.any { norm.contains(it) }) return false
+        val normSec = normalize(sectionTitle)
+        if (normSec.contains("infantil") || normSec.contains("kids") || normSec.contains("animac") || normSec.contains("familiar")) {
+            return true
+        }
+        return kidsPositiveSignals.any { norm.contains(it) }
+    }
+
+    /**
+     * Strictly purifies catalog sections per tab so Movies only has Movies,
+     * Series only has Series (no anime), Anime only has Anime, and Kids only has safe Kids content.
+     */
+    fun enforceTabPurity(rootKey: String, rawSections: List<CatalogSection>): List<CatalogSection> {
+        val cleaned = rawSections.mapNotNull { sec ->
+            val normSec = normalize(sec.title)
+            // Drop blatantly misplaced entire sections first
+            val skipSection = when (rootKey) {
+                "movies" -> normSec.contains("anime") || normSec.contains("novela") || normSec.startsWith("series")
+                "series" -> normSec.contains("anime") || normSec.contains("pelicula")
+                "anime" -> normSec.contains("novela") || normSec.contains("terror") || normSec.contains("infantil")
+                "kids" -> normSec.contains("terror") || normSec.contains("horror") || normSec.contains("crimen") || normSec.contains("adulto")
+                else -> false
+            }
+            if (skipSection) return@mapNotNull null
+
+            val kept = sec.items.filter { item ->
+                val normTitle = normalize(item.title)
+                when (rootKey) {
+                    "movies" -> {
+                        val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle)
+                        val isAnime = isLikelyAnime(item, sec.title)
+                        !looksLikeSeries && !isAnime
+                    }
+                    "series" -> {
+                        val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle) || normSec.contains("serie") || normSec.contains("novela")
+                        val isAnime = isLikelyAnime(item, sec.title)
+                        looksLikeSeries && !isAnime
+                    }
+                    "anime" -> {
+                        val isWesternJunk = westernNonAnimeBlocklist.any { normTitle.contains(it) }
+                        !isWesternJunk && (isLikelyAnime(item, sec.title) || item.source == "magis")
+                    }
+                    "kids" -> {
+                        isSafeForKids(item, sec.title)
+                    }
+                    else -> true
+                }
+            }
+            if (kept.isEmpty()) null else CatalogSection(sec.title, kept)
+        }
+        // Safety fallback: if strict filter emptied everything on a sparse feed, keep non-blocked items
+        if (cleaned.isNotEmpty()) return cleaned
+        return if (rootKey == "kids") {
+            rawSections.mapNotNull { sec ->
+                val safe = sec.items.filter { item ->
+                    val norm = normalize("${item.title} ${sec.title}")
+                    kidsBlocklist.none { norm.contains(it) }
+                }
+                if (safe.isEmpty()) null else CatalogSection(sec.title, safe)
+            }
+        } else {
+            rawSections
+        }
+    }
+
     fun normalize(text: String): String {
         val nfd = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
         return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").trim()
