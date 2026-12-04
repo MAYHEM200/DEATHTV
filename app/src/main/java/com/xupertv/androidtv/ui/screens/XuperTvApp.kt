@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -430,7 +431,7 @@ private fun MainShell(
                         if (isCompact) {
                             Modifier.statusBarsPadding().navigationBarsPadding().padding(top = 54.dp, bottom = 62.dp)
                         } else {
-                            Modifier.padding(start = 72.dp)
+                            Modifier.padding(start = 88.dp)
                         }
                     )
                     .focusGroup()
@@ -441,10 +442,10 @@ private fun MainShell(
                         )
                     )
                     .padding(
-                        top = if (isCompact) 8.dp else 18.dp,
-                        start = if (isCompact) 14.dp else 20.dp,
+                        top = if (isCompact) 8.dp else 64.dp,
+                        start = if (isCompact) 14.dp else 18.dp,
                         end = if (isCompact) 14.dp else 24.dp,
-                        bottom = if (isCompact) 8.dp else 14.dp
+                        bottom = if (isCompact) 8.dp else 12.dp
                     )
             ) {
                 when (state.selectedTab) {
@@ -627,12 +628,18 @@ private fun MainShell(
                     }
                 }
 
-                // Colombia Clock (America/Bogota) at Top-Right (TV/Tablet only; phones use MobileTopBar)
+                // Minimalist Luxury Top Action Bar on TV / Tablet (Brand Pill + Quick Icons + Colombia Clock)
                 if (!isCompact) {
-                    LiveColombiaClock(
+                    TvTopUtilityBar(
+                        activeThemeLabel = AppThemePreset.fromId(state.profileData.themePresetId).label,
+                        selectedTab = state.selectedTab,
+                        onOpenLive = { onSelectTab(if (state.selectedTab == NavTab.LIVE) NavTab.MOVIES else NavTab.LIVE) },
+                        onOpenSearch = { onSelectTab(NavTab.SEARCH) },
+                        onOpenSettings = { onSelectTab(NavTab.SETTINGS) },
+                        onSwitchProfile = onSwitchProfile,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp)
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-52).dp)
                     )
                 }
 
@@ -864,6 +871,119 @@ private fun MobileBottomNavBar(
 }
 
 @Composable
+private fun TvTopUtilityBar(
+    activeThemeLabel: String,
+    selectedTab: NavTab,
+    onOpenLive: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSwitchProfile: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Left: Brand + Active Theme Pill
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xCC121218))
+                .border(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.death_tv_logo),
+                contentDescription = "DEATH TV",
+                modifier = Modifier.size(18.dp)
+            )
+            Text("DEATH TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+            Text("•", color = XuperColors.GoldPrimary, fontSize = 12.sp)
+            Text(activeThemeLabel, color = XuperColors.GoldHighlight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // Mode Switcher Pill (Videoteca & TV)
+        val modeInteraction = remember { MutableInteractionSource() }
+        val modeFocused by modeInteraction.collectIsFocusedAsState()
+        Surface(
+            onClick = onOpenLive,
+            interactionSource = modeInteraction,
+            modifier = Modifier.onTvSelectKey(onOpenLive),
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Transparent,
+            border = BorderStroke(if (modeFocused) 2.dp else 1.dp, if (modeFocused) Color.White else XuperColors.GoldHighlight.copy(alpha = 0.7f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(Brush.horizontalGradient(listOf(XuperColors.GoldPrimary, XuperColors.GoldWarm)))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (selectedTab == NavTab.LIVE) Icons.Default.Movie else Icons.Default.LiveTv,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (selectedTab == NavTab.LIVE) "Volver a Videoteca" else "Videoteca & TV",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // Right: Minimalist Icon Utility Actions + Wi-Fi + Colombia Clock
+        TopIconPill(icon = Icons.Default.Search, contentDesc = "Buscar", active = selectedTab == NavTab.SEARCH, onClick = onOpenSearch)
+        TopIconPill(icon = Icons.Default.Settings, contentDesc = "Ajustes", active = selectedTab == NavTab.SETTINGS, onClick = onOpenSettings)
+        TopIconPill(icon = Icons.Default.Person, contentDesc = "Perfiles", active = false, onClick = onSwitchProfile)
+
+        Box(modifier = Modifier.width(1.dp).height(18.dp).background(Color(0x33FFFFFF)))
+        Icon(Icons.Default.Wifi, contentDescription = "Conectado", tint = XuperColors.TextSecondary, modifier = Modifier.size(18.dp))
+        LiveColombiaClock()
+    }
+}
+
+@Composable
+private fun TopIconPill(
+    icon: ImageVector,
+    contentDesc: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = Modifier.size(36.dp).onTvSelectKey(onClick),
+        shape = CircleShape,
+        color = when {
+            focused -> XuperColors.GoldPrimary
+            active -> XuperColors.GoldBadgeBg
+            else -> Color(0x6616161E)
+        },
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) Color.White else if (active) XuperColors.GoldPrimary else Color(0x28FFFFFF)
+        )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDesc, tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
 private fun TvNavRail(
     activeProfile: UserProfile?,
     selectedTab: NavTab,
@@ -873,31 +993,27 @@ private fun TvNavRail(
     onEnterContent: () -> Unit,
     onSwitchProfile: () -> Unit
 ) {
-    val visibleTabs = remember(activeProfile?.isKids) {
-        if (activeProfile?.isKids == true) {
-            listOf(NavTab.KIDS, NavTab.MY_LIST, NavTab.SEARCH, NavTab.SETTINGS)
-        } else {
-            NavTab.entries
-        }
-    }
+    val isKidsProfile = activeProfile?.isKids == true
     val tabRequesters = remember { NavTab.entries.associateWith { FocusRequester() } }
     var wasRailFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeProfile?.id) {
-        val initial = visibleTabs.firstOrNull() ?: return@LaunchedEffect
+        val initial = if (isKidsProfile) NavTab.KIDS else NavTab.MOVIES
         try {
             tabRequesters[initial]?.requestFocus()
         } catch (_: Exception) {}
     }
 
-    val railWidth = if (expanded) 206.dp else 72.dp
+    val railWidth = if (expanded) 204.dp else 72.dp
     val showLabels = expanded
 
     Column(
         modifier = Modifier
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
             .width(railWidth)
             .fillMaxHeight()
-            .shadow(if (expanded) 20.dp else 0.dp)
+            .shadow(if (expanded) 24.dp else 6.dp, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
             .focusProperties {
                 onEnter = {
                     if (!wasRailFocused) {
@@ -912,57 +1028,32 @@ private fun TvNavRail(
             .focusGroup()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF160A0D), XuperColors.SurfaceRail, Color(0xFF09090C))
+                    listOf(Color(0xF5151314), Color(0xF50E0D10), Color(0xF509080A))
                 )
             )
-            .border(width = 1.dp, color = Color(0xFF221A1D))
-            .padding(vertical = 16.dp, horizontal = if (showLabels) 12.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .border(width = 1.dp, color = XuperColors.GoldPrimary.copy(alpha = 0.28f), shape = RoundedCornerShape(20.dp))
+            .padding(vertical = 14.dp, horizontal = if (showLabels) 12.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
         horizontalAlignment = if (showLabels) Alignment.Start else Alignment.CenterHorizontally
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (showLabels) 6.dp else 0.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (showLabels) Arrangement.spacedBy(10.dp) else Arrangement.Center
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.death_tv_logo),
-                contentDescription = "DEATH TV",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(34.dp)
-            )
+        @Composable
+        fun RailGroupLabel(text: String) {
             if (showLabels) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("DEATH", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1, softWrap = false)
-                    Spacer(Modifier.width(4.dp))
-                    Text("TV", color = XuperColors.GoldPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1, softWrap = false)
-                }
+                Text(
+                    text = text,
+                    color = XuperColors.TextMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 2.dp)
+                )
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Brush.horizontalGradient(listOf(XuperColors.GoldPrimary.copy(alpha = 0.75f), Color.Transparent)))
-        )
-        Spacer(Modifier.height(2.dp))
-
-        visibleTabs.forEachIndexed { index, tab ->
-            val icon = when (tab) {
-                NavTab.MOVIES -> Icons.Default.Movie
-                NavTab.SERIES -> Icons.Default.Tv
-                NavTab.ANIME -> Icons.Default.Animation
-                NavTab.KIDS -> Icons.Default.ChildCare
-                NavTab.LIVE -> Icons.Default.LiveTv
-                NavTab.MY_LIST -> Icons.Default.Bookmark
-                NavTab.SEARCH -> Icons.Default.Search
-                NavTab.SETTINGS -> Icons.Default.Settings
-            }
+        @Composable
+        fun RailTabRow(tab: NavTab, customLabel: String, icon: ImageVector) {
             TvNavItem(
-                label = tab.label,
+                label = customLabel,
                 icon = icon,
                 selected = tab == selectedTab,
                 expanded = showLabels,
@@ -977,6 +1068,25 @@ private fun TvNavRail(
             )
         }
 
+        if (!isKidsProfile) {
+            RailGroupLabel("En vivo")
+            RailTabRow(NavTab.LIVE, "TV", Icons.Default.LiveTv)
+
+            RailGroupLabel("Explorar")
+            RailTabRow(NavTab.MOVIES, "PELÍCULAS", Icons.Default.Movie)
+            RailTabRow(NavTab.SERIES, "SERIES", Icons.Default.Tv)
+            RailTabRow(NavTab.KIDS, "KIDS", Icons.Default.ChildCare)
+            RailTabRow(NavTab.ANIME, "ANIME", Icons.Default.Animation)
+        } else {
+            RailGroupLabel("Kids")
+            RailTabRow(NavTab.KIDS, "INFANTIL", Icons.Default.ChildCare)
+        }
+
+        RailGroupLabel("Tu biblioteca")
+        RailTabRow(NavTab.MY_LIST, "HISTORIAL", Icons.Default.Bookmark)
+        RailTabRow(NavTab.SEARCH, "BUSCAR", Icons.Default.Search)
+        RailTabRow(NavTab.SETTINGS, "AJUSTES", Icons.Default.Settings)
+
         Spacer(Modifier.weight(1f))
 
         if (activeProfile != null) {
@@ -988,8 +1098,8 @@ private fun TvNavRail(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onTvSelectKey(onSwitchProfile),
-                shape = RoundedCornerShape(10.dp),
-                color = if (focused) XuperColors.SurfaceElevated else XuperColors.SurfaceCard,
+                shape = RoundedCornerShape(12.dp),
+                color = if (focused) XuperColors.SurfaceElevated else Color(0x8816161C),
                 border = BorderStroke(
                     width = if (focused) 2.dp else 1.dp,
                     color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle
@@ -1002,21 +1112,16 @@ private fun TvNavRail(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(activeProfile.colorHex)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (activeProfile.isKids) Icons.Default.ChildCare else Icons.Default.Person,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Text(activeProfile.name.take(1).uppercase(), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
                     }
                     if (showLabels) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(activeProfile.name, color = XuperColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text(activeProfile.name, color = XuperColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             Text("Cambiar perfil", color = XuperColors.TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
                         }
                     }
@@ -1385,6 +1490,247 @@ private fun FilterChipTv(
 }
 
 @Composable
+private fun SectionAccentHeader(title: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.padding(bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(18.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(XuperColors.GoldPrimary)
+        )
+        Text(
+            text = title,
+            color = XuperColors.TextPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BentoCinemaShowcase(
+    items: List<MediaItem>,
+    firstFocusRequester: FocusRequester,
+    onItemFocused: (MediaItem) -> Unit,
+    onSelectItem: (MediaItem) -> Unit
+) {
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val heroPool = remember(items) { items.take(8) }
+    val pairCount = (heroPool.size / 2).coerceAtLeast(1)
+    var pairIdx by remember(heroPool) { mutableIntStateOf(0) }
+
+    LaunchedEffect(heroPool) {
+        if (pairCount > 1) {
+            while (true) {
+                delay(7000L)
+                pairIdx = (pairIdx + 1) % pairCount
+            }
+        }
+    }
+
+    val leftHero = heroPool.getOrNull(pairIdx * 2) ?: items.firstOrNull()
+    val rightHero = heroPool.getOrNull(pairIdx * 2 + 1) ?: items.getOrNull(1)
+    val spotlightFour = remember(items) { items.drop(2).take(4).ifEmpty { items.take(4) } }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Top Row: Dual Wide 16:9 Cinema Hero Cards (1 wide card on portrait phones)
+        if (isCompact) {
+            leftHero?.let { item ->
+                BentoWideCard(
+                    item = item,
+                    height = 176.dp,
+                    titleSize = 18.sp,
+                    modifier = Modifier.fillMaxWidth().focusRequester(firstFocusRequester),
+                    onFocused = { onItemFocused(item) },
+                    onClick = { onSelectItem(item) }
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                leftHero?.let { item ->
+                    BentoWideCard(
+                        item = item,
+                        height = 194.dp,
+                        titleSize = 19.sp,
+                        modifier = Modifier.weight(1f).focusRequester(firstFocusRequester),
+                        onFocused = { onItemFocused(item) },
+                        onClick = { onSelectItem(item) }
+                    )
+                }
+                rightHero?.let { item ->
+                    BentoWideCard(
+                        item = item,
+                        height = 194.dp,
+                        titleSize = 19.sp,
+                        modifier = Modifier.weight(1f),
+                        onFocused = { onItemFocused(item) },
+                        onClick = { onSelectItem(item) }
+                    )
+                }
+            }
+        }
+
+        // Minimalist carousel indicator dots
+        if (pairCount > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(pairCount) { idx ->
+                    val active = idx == pairIdx
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .width(if (active) 20.dp else 6.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (active) XuperColors.GoldPrimary else Color(0x44FFFFFF))
+                    )
+                }
+            }
+        }
+
+        // Middle Row: 4 Horizontal 16:9 Spotlight Cards
+        if (spotlightFour.isNotEmpty()) {
+            if (isCompact) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp)
+                ) {
+                    items(spotlightFour, key = { "bento_s_${it.contentId}" }) { item ->
+                        BentoWideCard(
+                            item = item,
+                            height = 96.dp,
+                            titleSize = 13.sp,
+                            modifier = Modifier.width(172.dp),
+                            onFocused = { onItemFocused(item) },
+                            onClick = { onSelectItem(item) }
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    spotlightFour.forEach { item ->
+                        BentoWideCard(
+                            item = item,
+                            height = 102.dp,
+                            titleSize = 13.sp,
+                            modifier = Modifier.weight(1f),
+                            onFocused = { onItemFocused(item) },
+                            onClick = { onSelectItem(item) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoWideCard(
+    item: MediaItem,
+    height: androidx.compose.ui.unit.Dp,
+    titleSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            TvSoundFx.playFocus(view)
+            onFocused()
+        }
+    }
+
+    Surface(
+        onClick = {
+            TvSoundFx.playClick(view)
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .height(height)
+            .scale(if (focused) 1.03f else 1f)
+            .shadow(if (focused) 18.dp else 6.dp, RoundedCornerShape(14.dp))
+            .onTvSelectKey {
+                TvSoundFx.playClick(view)
+                onClick()
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = XuperColors.SurfaceCard,
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else 1.dp,
+            color = if (focused) Color.White else Color(0x2EFFFFFF)
+        )
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = item.backdropUrl.ifBlank { item.posterUrl },
+                placeholder = painterResource(id = R.drawable.bg_placeholder_vertical),
+                error = painterResource(id = R.drawable.bg_placeholder_vertical),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x11000000), Color(0x33000000), Color(0xEE08080B))
+                        )
+                    )
+            )
+            if (item.score.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .background(Color(0xBB0B0B10), RoundedCornerShape(6.dp))
+                        .border(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text("★ ${item.score}", color = XuperColors.StarGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontSize = titleSize,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CatalogContent(
     title: String,
     sections: List<CatalogSection>,
@@ -1414,6 +1760,7 @@ private fun CatalogContent(
         allItems.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }.take(10)
     }
     val hasActiveFilters = selectedGenreId != "all" || selectedMood != SmartMood.NONE || catalogSort != CatalogSort.FEATURED || yearFilter != YearFilter.ALL
+    val showBento = !hasActiveFilters && allItems.size >= 4
     val showTop10 = top10.size >= 5 && !hasActiveFilters
     val lastWatched = history.firstOrNull()?.item
     val becauseYouWatched = remember(allItems, lastWatched) {
@@ -1422,14 +1769,6 @@ private fun CatalogContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        HeroPreviewStrip(
-            tabTitle = title,
-            featuredItems = top10,
-            focusedItem = focusedItem,
-            onOpenHero = onSelectItem
-        )
-        Spacer(Modifier.height(8.dp))
-
         // Row 1: AI Smart Genres adapted to current tab (Movies / Series / Anime / Kids)
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1449,15 +1788,15 @@ private fun CatalogContent(
                     FilterChipTv(label = "✕ Limpiar", selected = false, onClick = onResetFilters)
                 }
             }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Row 2: AI Mood Assistant + Surprise Me + Sort + Year
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(start = 2.dp, end = 40.dp, top = 2.dp, bottom = 2.dp)
-        ) {
+            item(key = "sep_mood") {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .width(1.dp)
+                        .height(18.dp)
+                        .background(XuperColors.BorderSubtle)
+                )
+            }
             item(key = "surprise_me") {
                 FilterChipTv(label = "🎲 Sorpréndeme", selected = false, onClick = onSurpriseMe)
             }
@@ -1468,33 +1807,15 @@ private fun CatalogContent(
                     onClick = { onSetMoodFilter(mood) }
                 )
             }
-            item(key = "sep_sort") {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(XuperColors.BorderSubtle)
-                )
-            }
-            items(CatalogSort.entries, key = { "sort_${it.name}" }) { sort ->
+            items(CatalogSort.entries.filter { it != CatalogSort.FEATURED }, key = { "sort_${it.name}" }) { sort ->
                 FilterChipTv(label = sort.label, selected = sort == catalogSort, onClick = { onSetSort(sort) })
             }
-            item(key = "sep_year") {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(XuperColors.BorderSubtle)
-                )
-            }
-            items(YearFilter.entries, key = { "year_${it.name}" }) { yf ->
+            items(YearFilter.entries.filter { it != YearFilter.ALL }, key = { "year_${it.name}" }) { yf ->
                 FilterChipTv(label = yf.label, selected = yf == yearFilter, onClick = { onSetYearFilter(yf) })
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
         when {
             isLoading && sections.isEmpty() -> ShimmerCatalogPlaceholder()
@@ -1528,14 +1849,26 @@ private fun CatalogContent(
             }
             else -> {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp)
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(bottom = 36.dp)
                 ) {
+                    // 0. Cinematic Bento Showcase (2 Dual Wide Hero + 4 Horizontal Spotlight Cards)
+                    if (showBento) {
+                        item(key = "bento_cinema_showcase") {
+                            BentoCinemaShowcase(
+                                items = top10.ifEmpty { allItems },
+                                firstFocusRequester = firstFocusRequester,
+                                onItemFocused = onItemFocused,
+                                onSelectItem = onSelectItem
+                            )
+                        }
+                    }
+
                     // 1. Continue Watching row
                     if (history.isNotEmpty()) {
                         item(key = "continue_watching") {
                             Column {
-                                Text("Seguir viendo", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+                                SectionAccentHeader("Seguir viendo")
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
@@ -1545,7 +1878,7 @@ private fun CatalogContent(
                                             item = entry.item,
                                             progress = entry.progressFraction,
                                             badgeText = entry.episodeLabel.ifBlank { null },
-                                            modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                            modifier = if (!showBento && idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
                                             onFocused = { onItemFocused(entry.item) },
                                             onClick = { onSelectItem(entry.item) }
                                         )
@@ -1560,7 +1893,7 @@ private fun CatalogContent(
                         item(key = "top_10_row") {
                             Top10Row(
                                 items = top10,
-                                firstItemModifier = if (history.isEmpty()) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                firstItemModifier = if (!showBento && history.isEmpty()) Modifier.focusRequester(firstFocusRequester) else Modifier,
                                 onFocused = onItemFocused,
                                 onClick = onSelectItem
                             )
@@ -1571,13 +1904,7 @@ private fun CatalogContent(
                     if (lastWatched != null && becauseYouWatched.isNotEmpty()) {
                         item(key = "because_you_watched") {
                             Column {
-                                Text(
-                                    text = "Porque viste ${lastWatched.title}",
-                                    color = XuperColors.TextPrimary,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(bottom = 8.dp)
-                                )
+                                SectionAccentHeader("Porque viste ${lastWatched.title}")
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
@@ -1594,16 +1921,10 @@ private fun CatalogContent(
                         }
                     }
 
-                    // 4. Main catalog sections
+                    // 4. Main catalog sections with vertical accent bar `|`
                     itemsIndexed(sections, key = { _, it -> it.title }) { secIdx, section ->
                         Column {
-                            Text(
-                                text = section.title,
-                                color = XuperColors.TextPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
+                            SectionAccentHeader(section.title)
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
