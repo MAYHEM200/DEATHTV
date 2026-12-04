@@ -100,6 +100,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -227,7 +228,18 @@ fun TvPlayerScreen(
         val mediaClient = XuperHttpClient.buildMediaClient(stream.headers)
         val dataSourceFactory = OkHttpDataSource.Factory(mediaClient)
             .setDefaultRequestProperties(stream.headers)
+        // Fast-Start Cinema LoadControl: starts playback in ~700ms instead of default 2500ms
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                45_000, // maxBufferMs
+                700,    // bufferForPlaybackMs (3.5x faster start!)
+                1_500   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
     }
@@ -343,6 +355,9 @@ fun TvPlayerScreen(
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                     errorMessage = null
                     refreshTracksAndQuality(exoPlayer.currentTracks)
+                    candidateUrls.getOrNull(urlIndex)?.let {
+                        com.xupertv.androidtv.data.provider.MagisClient.markFastVodHost(it)
+                    }
                 }
                 if (playbackState == Player.STATE_ENDED && !nextEpisodeTitle.isNullOrBlank() && onPlayNextEpisode != null && !nextEpDismissed) {
                     showNextEpPrompt = true

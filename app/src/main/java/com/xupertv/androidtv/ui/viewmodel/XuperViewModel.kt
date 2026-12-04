@@ -127,11 +127,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private val catalogCache = HashMap<String, List<CatalogSection>>()
     private val detailCache = HashMap<String, MediaDetail>()
+    private val streamPrefetchCache = HashMap<String, Pair<Long, ResolvedStream>>()
     private val liveChannelsCache = HashMap<String, List<LiveChannel>>()
     private var liveCategoriesCache: List<LiveCategory> = emptyList()
 
     private var catalogJob: Job? = null
     private var detailJob: Job? = null
+    private var prefetchJob: Job? = null
     private var liveJob: Job? = null
     private var searchJob: Job? = null
 
@@ -139,6 +141,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         loadCatalog(NavTab.MOVIES.rootKey)
         startReminderWatcher()
         checkForUpdates(silent = true)
+        viewModelScope.launch { repo.warmUp() }
     }
 
     private fun startReminderWatcher() {
@@ -855,6 +858,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         state
                     }
                 }
+                prefetchPrimaryStream(fullDetail)
             } catch (e: Exception) {
                 _uiState.update { state ->
                     if (state.activeDetail?.contentId == item.contentId) {
@@ -872,20 +876,53 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeDetail = null, isDetailLoading = false, error = null) }
     }
 
-    fun playMovie(detail: MediaDetail, resumeFromHistory: Boolean = true) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(resolvingStream = true, error = null) }
+    private fun prefetchPrimaryStream(detail: MediaDetail) {
+        prefetchJob?.cancel()
+        val firstEp = detail.episodes.firstOrNull()
+        val epId = firstEp?.contentId ?: detail.contentId
+        val cacheKey = "${detail.source}:$epId"
+        val existing = streamPrefetchCache[cacheKey]
+        if (existing != null && (System.currentTimeMillis() - existing.first) < 180_000L) return
+
+        prefetchJob = viewModelScope.launch {
             try {
-                val firstEp = detail.episodes.firstOrNull()
-                val secondEp = detail.episodes.getOrNull(1)
-                val epId = firstEp?.contentId ?: detail.contentId
-                val stream = repo.resolveVod(
+                val resolved = repo.resolveVod(
                     contentId = epId,
                     seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
                     title = detail.title,
                     source = detail.source,
                     episodeNumber = firstEp?.number ?: 1
                 )
+                streamPrefetchCache[cacheKey] = System.currentTimeMillis() to resolved
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun playMovie(detail: MediaDetail, resumeFromHistory: Boolean = true) {
+        viewModelScope.launch {
+            val firstEp = detail.episodes.firstOrNull()
+            val secondEp = detail.episodes.getOrNull(1)
+            val epId = firstEp?.contentId ?: detail.contentId
+            val cacheKey = "${detail.source}:$epId"
+            val prefetched = streamPrefetchCache[cacheKey]
+                ?.takeIf { (System.currentTimeMillis() - it.first) < 180_000L }
+                ?.second
+
+            if (prefetched == null) {
+                _uiState.update { it.copy(resolvingStream = true, error = null) }
+            } else {
+                _uiState.update { it.copy(error = null) }
+            }
+            try {
+                val stream = prefetched ?: repo.resolveVod(
+                    contentId = epId,
+                    seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
+                    title = detail.title,
+                    source = detail.source,
+                    episodeNumber = firstEp?.number ?: 1
+                ).also {
+                    streamPrefetchCache[cacheKey] = System.currentTimeMillis() to it
+                }
                 val sourceItem = MediaItem(
                     contentId = detail.contentId,
                     title = detail.title,

@@ -89,6 +89,10 @@ class XuperRepository(context: Context) {
             .take(30)
     }
 
+    suspend fun warmUp() {
+        magis.warmUp()
+    }
+
     suspend fun getDetail(item: MediaItem): MediaDetail {
         return if (item.source == "moviezone" || item.contentId.startsWith("mz_")) {
             movieZone.detail(item)

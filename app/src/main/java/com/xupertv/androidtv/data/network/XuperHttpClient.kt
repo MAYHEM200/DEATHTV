@@ -101,11 +101,15 @@ object XuperHttpClient {
             .build()
     }
 
+    private val mediaConnectionPool = ConnectionPool(12, 3, TimeUnit.MINUTES)
+
     fun buildMediaClient(headers: Map<String, String>): OkHttpClient {
         return OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .connectionPool(mediaConnectionPool)
             .followRedirects(false)
             .followSslRedirects(false)
             .addInterceptor(RedirectHeaderPreservingInterceptor(headers))

@@ -13,6 +13,8 @@ import com.xupertv.androidtv.data.model.SeasonItem
 import com.xupertv.androidtv.data.model.SubtitleTrack
 import com.xupertv.androidtv.data.network.XuperHttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,6 +49,16 @@ class MagisClient(private val context: Context) {
         private const val FIXED_RESERVE1 = "583442714b345572434a4d5769637461545a735936413d3d"
         private const val FIXED_DRM_ID = "0iSGEyv2EqiS/nqI/I3hqdu12irw5Q3/uqrWvRFx9bM="
         private const val JSON_MEDIA = "application/json;charset=utf-8"
+        private const val SLB_CACHE_TTL_MS = 5 * 60 * 1000L
+
+        @Volatile
+        var preferredVodHost: String = ""
+
+        fun markFastVodHost(url: String) {
+            if (!url.contains("/vod/")) return
+            val host = url.removePrefix("https://").removePrefix("http://").substringBefore('/').trim()
+            if (host.isNotBlank()) preferredVodHost = host
+        }
 
         val ROOT_CODES = mapOf(
             "featured" to "masnew_featured",
@@ -56,6 +68,18 @@ class MagisClient(private val context: Context) {
             "kids" to "masnew_kids",
             "free" to "masnew_free"
         )
+    }
+
+    @Volatile
+    private var cachedSlb: JSONObject? = null
+    @Volatile
+    private var cachedSlbAt: Long = 0L
+
+    suspend fun warmUp() {
+        try {
+            ensureSession()
+            getSlbInfo()
+        } catch (_: Exception) {}
     }
 
     private data class SessionState(
@@ -547,7 +571,12 @@ class MagisClient(private val context: Context) {
         return callWithSession("v4/getItemData", payload)
     }
 
-    private suspend fun getSlbInfo(): JSONObject {
+    private suspend fun getSlbInfo(forceRefresh: Boolean = false): JSONObject {
+        val now = System.currentTimeMillis()
+        val cached = cachedSlb
+        if (!forceRefresh && cached != null && (now - cachedSlbAt) < SLB_CACHE_TTL_MS) {
+            return cached
+        }
         val payload = JSONObject().apply {
             put("hasPay", "0")
             put("userIdentity", "1")
@@ -560,11 +589,14 @@ class MagisClient(private val context: Context) {
             put("reserve1", FIXED_RESERVE1)
             put("pipFlag", "0")
         }
-        return try {
+        val fresh = try {
             callWithSession("v15/getSlbInfo", payload)
         } catch (_: Exception) {
             callWithSession("v14/getSlbInfo", payload)
         }
+        cachedSlb = fresh
+        cachedSlbAt = System.currentTimeMillis()
+        return fresh
     }
 
     private fun bareHost(raw: String): String {
@@ -575,7 +607,7 @@ class MagisClient(private val context: Context) {
         return if (slash >= 0) s.substring(0, slash) else s
     }
 
-    suspend fun resolveVod(contentId: String, seriesContentId: String = "", title: String = ""): ResolvedStream {
+    suspend fun resolveVod(contentId: String, seriesContentId: String = "", title: String = ""): ResolvedStream = coroutineScope {
         val payload = JSONObject().apply {
             put("contentId", contentId)
             put("seriesContentId", seriesContentId)
@@ -584,7 +616,11 @@ class MagisClient(private val context: Context) {
             put("columnId", 0)
             put("authType", "")
         }
-        val vodRes = callWithSession("v10/startPlayVOD", payload)
+        // Fetch play metadata and SLB CDN hosts in parallel (SLB is 0ms when cached)
+        val vodDeferred = async { callWithSession("v10/startPlayVOD", payload) }
+        val slbDeferred = async { getSlbInfo() }
+        val vodRes = vodDeferred.await()
+        val slb = slbDeferred.await()
         val epList = vodRes.optJSONArray("episodeList") ?: throw Exception("Sin pistas VOD disponibles")
         val firstEp = epList.optJSONObject(0) ?: throw Exception("Episodio vacío")
 
@@ -625,7 +661,6 @@ class MagisClient(private val context: Context) {
         val fmt = bestTrack.optString("videoFormat", "mp4").lowercase().ifBlank { "mp4" }
         val license = bestTrack.optJSONArray("licenseList")?.optJSONObject(0)?.optString("license", "").orEmpty()
 
-        val slb = getSlbInfo()
         val cdnList = slb.optJSONArray("cdn_list") ?: throw Exception("Sin CDNs VOD")
         var authUrl = ""
         val hosts = mutableListOf<String>()
@@ -665,8 +700,15 @@ class MagisClient(private val context: Context) {
         }
 
         if (hosts.isEmpty()) throw Exception("Sin host CDN VOD")
-        val primaryUrl = "https://${hosts.first()}/vod/${trackId}_media.$fmt"
-        val backups = hosts.drop(1).map { "https://$it/vod/${trackId}_media.$fmt" }
+        // Prioritize the fastest CDN host observed in this session
+        val fastHost = preferredVodHost
+        val orderedHosts = if (fastHost.isNotBlank() && hosts.contains(fastHost)) {
+            listOf(fastHost) + hosts.filter { it != fastHost }.distinct()
+        } else {
+            hosts.distinct()
+        }
+        val primaryUrl = "https://${orderedHosts.first()}/vod/${trackId}_media.$fmt"
+        val backups = orderedHosts.drop(1).map { "https://$it/vod/${trackId}_media.$fmt" }
 
         val headers = linkedMapOf(
             "Content-Auth" to authUrl,
@@ -677,7 +719,7 @@ class MagisClient(private val context: Context) {
             "Accept-Encoding" to "identity"
         )
 
-        return ResolvedStream(
+        ResolvedStream(
             title = title.ifBlank { vodRes.optString("name", "Video") },
             url = primaryUrl,
             backupUrls = backups,

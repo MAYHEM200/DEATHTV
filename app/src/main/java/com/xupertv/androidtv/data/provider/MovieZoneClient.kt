@@ -9,6 +9,9 @@ import com.xupertv.androidtv.data.model.SeasonItem
 import com.xupertv.androidtv.data.model.SubtitleTrack
 import com.xupertv.androidtv.data.network.XuperHttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
@@ -206,38 +209,46 @@ class MovieZoneClient {
             }
         }
 
-        for (embedUrl in sorted) {
-            try {
-                var targetUrl = embedUrl
-                if (targetUrl.contains("videoapp.zip")) {
-                    val html = getString(targetUrl, referer = "https://lamovie.org/")
-                    val iframe = Regex("<iframe[^>]+src=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)
-                    if (!iframe.isNullOrBlank()) targetUrl = iframe
+        // Probe top 3 embeds in parallel so the fastest working HLS stream wins immediately
+        val parallelWinner = coroutineScope {
+            sorted.take(3).map { embedUrl ->
+                async(Dispatchers.IO) {
+                    try {
+                        var targetUrl = embedUrl
+                        if (targetUrl.contains("videoapp.zip")) {
+                            val html = getString(targetUrl, referer = "https://lamovie.org/")
+                            val iframe = Regex("<iframe[^>]+src=[\"'](https?://[^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                                .find(html)?.groupValues?.getOrNull(1)
+                            if (!iframe.isNullOrBlank()) targetUrl = iframe
+                        }
+                        val html = getString(targetUrl, referer = "https://lamovie.org/")
+                        val unpacked = unpackDeanEdwards(html) ?: html
+                        val m3u8 = Regex("file\\s*:\\s*[\"'](https?://[^\"']+\\.m3u8[^\"']*)[\"']")
+                            .find(unpacked)?.groupValues?.getOrNull(1)
+                            ?: Regex("(https?://[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*)")
+                                .find(unpacked)?.groupValues?.getOrNull(1)
+                        if (!m3u8.isNullOrBlank()) {
+                            val subs = Regex("(https?://[^\"'\\s<>]+\\.vtt[^\"'\\s<>]*)")
+                                .findAll(unpacked)
+                                .map { SubtitleTrack("es", "vtt", it.groupValues[1]) }
+                                .toList()
+                            ResolvedStream(
+                                title = title,
+                                url = m3u8,
+                                headers = mapOf("Referer" to "https://vimeos.net/", "User-Agent" to CHROME_UA),
+                                isLive = false,
+                                isHls = true,
+                                mimeType = "application/x-mpegURL",
+                                subtitles = subs
+                            )
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
-                val html = getString(targetUrl, referer = "https://lamovie.org/")
-                val unpacked = unpackDeanEdwards(html) ?: html
-                val m3u8 = Regex("file\\s*:\\s*[\"'](https?://[^\"']+\\.m3u8[^\"']*)[\"']")
-                    .find(unpacked)?.groupValues?.getOrNull(1)
-                    ?: Regex("(https?://[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*)")
-                        .find(unpacked)?.groupValues?.getOrNull(1)
-                if (!m3u8.isNullOrBlank()) {
-                    val subs = Regex("(https?://[^\"'\\s<>]+\\.vtt[^\"'\\s<>]*)")
-                        .findAll(unpacked)
-                        .map { SubtitleTrack("es", "vtt", it.groupValues[1]) }
-                        .toList()
-                    return@withContext ResolvedStream(
-                        title = title,
-                        url = m3u8,
-                        headers = mapOf("Referer" to "https://vimeos.net/", "User-Agent" to CHROME_UA),
-                        isLive = false,
-                        isHls = true,
-                        mimeType = "application/x-mpegURL",
-                        subtitles = subs
-                    )
-                }
-            } catch (_: Exception) {}
+            }.awaitAll().firstOrNull { it != null }
         }
+        if (parallelWinner != null) return@withContext parallelWinner
         throw Exception("No se pudo extraer stream HLS desde MovieZone")
     }
 
