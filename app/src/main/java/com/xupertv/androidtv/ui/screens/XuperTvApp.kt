@@ -545,8 +545,7 @@ private fun MainShell(
                                 }
                             }
                             TvFocusButton(
-                                onClick = onInstallUpdate,
-                                enabled = !state.isCheckingOta,
+                                onClick = { if (!state.isCheckingOta) onInstallUpdate() },
                                 containerColor = Color(0xFF059669),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
@@ -857,20 +856,13 @@ private fun TvNavItem(
         }
     }
 
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "navScale"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            focused -> XuperColors.GoldPrimary
-            selected -> Color(0xFF281115)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(140),
-        label = "navBg"
-    )
+    // Synchronous focus visuals so border, fill, text and scale always move together on the exact same frame
+    val scale = if (focused) 1.02f else 1f
+    val bgColor = when {
+        focused -> XuperColors.GoldPrimary
+        selected -> Color(0xFF281115)
+        else -> Color.Transparent
+    }
     val contentColor = when {
         focused -> Color.White
         selected -> XuperColors.GoldHighlight

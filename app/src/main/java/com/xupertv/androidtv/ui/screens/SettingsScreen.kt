@@ -378,14 +378,12 @@ fun SettingsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     TvFocusButton(
-                        onClick = onCheckUpdates,
-                        enabled = !isCheckingOta,
+                        onClick = { if (!isCheckingOta) onCheckUpdates() },
                         containerColor = XuperColors.GoldPrimary
                     ) { Text(if (isCheckingOta) "Comprobando..." else "Buscar actualizaciones", color = Color.White, fontWeight = FontWeight.Bold) }
                     if (!otaDownloadUrl.isNullOrBlank()) {
                         TvFocusButton(
-                            onClick = onInstallUpdate,
-                            enabled = !isCheckingOta,
+                            onClick = { if (!isCheckingOta) onInstallUpdate() },
                             containerColor = Color(0xFF059669)
                         ) { Text("Descargar e instalar", color = Color.White, fontWeight = FontWeight.Bold) }
                     }
