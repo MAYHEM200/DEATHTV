@@ -135,6 +135,8 @@ import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.profile.WatchHistoryEntry
 import com.xupertv.androidtv.player.TvPlayerScreen
 import com.xupertv.androidtv.ui.sound.TvSoundFx
+import com.xupertv.androidtv.data.ai.SmartGenreChip
+import com.xupertv.androidtv.data.ai.SmartMood
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.SeasonItem
 import com.xupertv.androidtv.tv.AndroidTvIntegration
@@ -272,6 +274,9 @@ fun XuperTvApp(
                             onSelectTab = { vm.selectTab(it) },
                             onSetSort = { vm.setCatalogSort(it) },
                             onSetYearFilter = { vm.setYearFilter(it) },
+                            onSetGenreFilter = { vm.setGenreFilter(it) },
+                            onSetMoodFilter = { vm.setMoodFilter(it) },
+                            onResetCatalogFilters = { vm.resetCatalogFilters() },
                             onRetryCatalog = { vm.loadCatalog(state.selectedTab.rootKey, forceRefresh = true) },
                             onItemFocused = { vm.onItemFocused(it) },
                             onOpenDetail = { vm.openDetail(it) },
@@ -318,6 +323,9 @@ private fun MainShell(
     onSelectTab: (NavTab) -> Unit,
     onSetSort: (CatalogSort) -> Unit,
     onSetYearFilter: (YearFilter) -> Unit,
+    onSetGenreFilter: (String) -> Unit,
+    onSetMoodFilter: (SmartMood) -> Unit,
+    onResetCatalogFilters: () -> Unit,
     onRetryCatalog: () -> Unit,
     onItemFocused: (MediaItem) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
@@ -519,11 +527,18 @@ private fun MainShell(
                         focusedItem = state.focusedMediaItem,
                         catalogSort = state.catalogSort,
                         yearFilter = state.yearFilter,
+                        availableGenres = state.availableGenres,
+                        selectedGenreId = state.selectedGenreId,
+                        genreCounts = state.genreCounts,
+                        selectedMood = state.selectedMood,
                         isLoading = state.isLoading,
                         error = state.error,
                         firstFocusRequester = contentFocusRequester,
                         onSetSort = onSetSort,
                         onSetYearFilter = onSetYearFilter,
+                        onSetGenreFilter = onSetGenreFilter,
+                        onSetMoodFilter = onSetMoodFilter,
+                        onResetFilters = onResetCatalogFilters,
                         onSurpriseMe = onSurpriseMe,
                         onRetry = onRetryCatalog,
                         onItemFocused = onItemFocused,
@@ -1198,11 +1213,12 @@ private fun HeroPreviewStrip(
     }
 
     val activeItem = focusedItem ?: slides.getOrNull(slideIndex)
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(138.dp)
+            .height(if (isCompact) 114.dp else 124.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(XuperColors.SurfaceCard)
             .border(1.dp, XuperColors.BorderSubtle, RoundedCornerShape(16.dp))
@@ -1235,7 +1251,7 @@ private fun HeroPreviewStrip(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 22.dp, end = 128.dp, top = 12.dp, bottom = 12.dp),
+                        .padding(start = if (isCompact) 14.dp else 22.dp, end = if (isCompact) 14.dp else 128.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
@@ -1376,11 +1392,18 @@ private fun CatalogContent(
     focusedItem: MediaItem?,
     catalogSort: CatalogSort,
     yearFilter: YearFilter,
+    availableGenres: List<SmartGenreChip>,
+    selectedGenreId: String,
+    genreCounts: Map<String, Int>,
+    selectedMood: SmartMood,
     isLoading: Boolean,
     error: String?,
     firstFocusRequester: FocusRequester,
     onSetSort: (CatalogSort) -> Unit,
     onSetYearFilter: (YearFilter) -> Unit,
+    onSetGenreFilter: (String) -> Unit,
+    onSetMoodFilter: (SmartMood) -> Unit,
+    onResetFilters: () -> Unit,
     onSurpriseMe: () -> Unit,
     onRetry: () -> Unit,
     onItemFocused: (MediaItem) -> Unit,
@@ -1390,7 +1413,8 @@ private fun CatalogContent(
     val top10 = remember(allItems) {
         allItems.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }.take(10)
     }
-    val showTop10 = top10.size >= 5 && catalogSort == CatalogSort.FEATURED && yearFilter == YearFilter.ALL
+    val hasActiveFilters = selectedGenreId != "all" || selectedMood != SmartMood.NONE || catalogSort != CatalogSort.FEATURED || yearFilter != YearFilter.ALL
+    val showTop10 = top10.size >= 5 && !hasActiveFilters
     val lastWatched = history.firstOrNull()?.item
     val becauseYouWatched = remember(allItems, lastWatched) {
         if (lastWatched == null) emptyList()
@@ -1404,8 +1428,32 @@ private fun CatalogContent(
             focusedItem = focusedItem,
             onOpenHero = onSelectItem
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
+        // Row 1: AI Smart Genres adapted to current tab (Movies / Series / Anime / Kids)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 2.dp, end = 40.dp, top = 2.dp, bottom = 2.dp)
+        ) {
+            items(availableGenres, key = { "ai_genre_${it.id}" }) { genre ->
+                val count = genreCounts[genre.id]
+                val label = if (count != null && count > 0) "${genre.label} ($count)" else genre.label
+                FilterChipTv(
+                    label = label,
+                    selected = genre.id == selectedGenreId,
+                    onClick = { onSetGenreFilter(genre.id) }
+                )
+            }
+            if (hasActiveFilters) {
+                item(key = "reset_filters") {
+                    FilterChipTv(label = "✕ Limpiar", selected = false, onClick = onResetFilters)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        // Row 2: AI Mood Assistant + Surprise Me + Sort + Year
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(start = 2.dp, end = 40.dp, top = 2.dp, bottom = 2.dp)
@@ -1413,10 +1461,26 @@ private fun CatalogContent(
             item(key = "surprise_me") {
                 FilterChipTv(label = "🎲 Sorpréndeme", selected = false, onClick = onSurpriseMe)
             }
+            items(SmartMood.entries.filter { it != SmartMood.NONE }, key = { "mood_${it.id}" }) { mood ->
+                FilterChipTv(
+                    label = mood.label,
+                    selected = mood == selectedMood,
+                    onClick = { onSetMoodFilter(mood) }
+                )
+            }
+            item(key = "sep_sort") {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .width(1.dp)
+                        .height(18.dp)
+                        .background(XuperColors.BorderSubtle)
+                )
+            }
             items(CatalogSort.entries, key = { "sort_${it.name}" }) { sort ->
                 FilterChipTv(label = sort.label, selected = sort == catalogSort, onClick = { onSetSort(sort) })
             }
-            item(key = "sep") {
+            item(key = "sep_year") {
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp, vertical = 6.dp)
@@ -1430,7 +1494,7 @@ private fun CatalogContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         when {
             isLoading && sections.isEmpty() -> ShimmerCatalogPlaceholder()
@@ -1451,16 +1515,13 @@ private fun CatalogContent(
             sections.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Sin títulos para este filtro", color = XuperColors.TextSecondary, fontSize = 16.sp)
+                        Text("Sin títulos para esta combinación de filtros IA", color = XuperColors.TextSecondary, fontSize = 16.sp)
                         Spacer(Modifier.height(10.dp))
                         TvActionButton(
                             label = "Limpiar filtros",
                             primary = true,
                             modifier = Modifier.focusRequester(firstFocusRequester),
-                            onClick = {
-                                onSetSort(CatalogSort.FEATURED)
-                                onSetYearFilter(YearFilter.ALL)
-                            }
+                            onClick = onResetFilters
                         )
                     }
                 }

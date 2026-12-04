@@ -3,6 +3,9 @@ package com.xupertv.androidtv.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xupertv.androidtv.data.ai.SmartCuratorEngine
+import com.xupertv.androidtv.data.ai.SmartGenreChip
+import com.xupertv.androidtv.data.ai.SmartMood
 import com.xupertv.androidtv.data.live.ChannelReminder
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.CatalogSection
@@ -85,6 +88,10 @@ data class XuperUiState(
     val sections: List<CatalogSection> = emptyList(),
     val catalogSort: CatalogSort = CatalogSort.FEATURED,
     val yearFilter: YearFilter = YearFilter.ALL,
+    val availableGenres: List<SmartGenreChip> = SmartCuratorEngine.genresForTab("movies"),
+    val selectedGenreId: String = "all",
+    val genreCounts: Map<String, Int> = emptyMap(),
+    val selectedMood: SmartMood = SmartMood.NONE,
     val focusedMediaItem: MediaItem? = null,
     val liveCategories: List<LiveCategory> = emptyList(),
     val selectedLiveCategoryId: String = "",
@@ -529,6 +536,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: NavTab) {
+        val genres = SmartCuratorEngine.genresForTab(tab.rootKey)
         _uiState.update {
             it.copy(
                 selectedTab = tab,
@@ -537,6 +545,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 isDetailLoading = false,
                 catalogSort = CatalogSort.FEATURED,
                 yearFilter = YearFilter.ALL,
+                availableGenres = genres,
+                selectedGenreId = "all",
+                selectedMood = SmartMood.NONE,
                 settingsStatus = null
             )
         }
@@ -549,7 +560,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCatalogSort(sort: CatalogSort) {
         _uiState.update { state ->
-            val filtered = applyCatalogFilters(state.rawSections, sort, state.yearFilter)
+            val filtered = applyCatalogFilters(state, sort = sort)
             state.copy(
                 catalogSort = sort,
                 sections = filtered,
@@ -560,7 +571,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setYearFilter(filter: YearFilter) {
         _uiState.update { state ->
-            val filtered = applyCatalogFilters(state.rawSections, state.catalogSort, filter)
+            val filtered = applyCatalogFilters(state, yearFilter = filter)
             state.copy(
                 yearFilter = filter,
                 sections = filtered,
@@ -569,30 +580,104 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGenreFilter(genreId: String) {
+        _uiState.update { state ->
+            val filtered = applyCatalogFilters(state, genreId = genreId)
+            state.copy(
+                selectedGenreId = genreId,
+                sections = filtered,
+                focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull() ?: state.focusedMediaItem
+            )
+        }
+    }
+
+    fun setMoodFilter(mood: SmartMood) {
+        _uiState.update { state ->
+            val nextMood = if (state.selectedMood == mood) SmartMood.NONE else mood
+            val filtered = applyCatalogFilters(state, mood = nextMood)
+            state.copy(
+                selectedMood = nextMood,
+                sections = filtered,
+                focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull() ?: state.focusedMediaItem
+            )
+        }
+    }
+
+    fun resetCatalogFilters() {
+        _uiState.update { state ->
+            val filtered = applyCatalogFilters(
+                state,
+                sort = CatalogSort.FEATURED,
+                yearFilter = YearFilter.ALL,
+                genreId = "all",
+                mood = SmartMood.NONE
+            )
+            state.copy(
+                catalogSort = CatalogSort.FEATURED,
+                yearFilter = YearFilter.ALL,
+                selectedGenreId = "all",
+                selectedMood = SmartMood.NONE,
+                sections = filtered,
+                focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull() ?: state.focusedMediaItem
+            )
+        }
+    }
+
+    private fun computeGenreCounts(raw: List<CatalogSection>, genres: List<SmartGenreChip>): Map<String, Int> {
+        val uniqueItems = raw.flatMap { sec -> sec.items.map { it to sec.title } }.distinctBy { it.first.contentId }
+        return genres.associate { chip ->
+            val count = if (chip.id == "all") {
+                uniqueItems.size
+            } else {
+                uniqueItems.count { (item, secTitle) -> SmartCuratorEngine.matchesGenre(item, secTitle, chip) }
+            }
+            chip.id to count
+        }
+    }
+
     private fun applyCatalogFilters(
-        raw: List<CatalogSection>,
-        sort: CatalogSort,
-        yearFilter: YearFilter
+        state: XuperUiState,
+        raw: List<CatalogSection> = state.rawSections,
+        sort: CatalogSort = state.catalogSort,
+        yearFilter: YearFilter = state.yearFilter,
+        genreId: String = state.selectedGenreId,
+        mood: SmartMood = state.selectedMood
     ): List<CatalogSection> {
-        return raw.mapNotNull { sec ->
-            val byYear = sec.items.filter { item ->
+        val activeGenre = state.availableGenres.firstOrNull { it.id == genreId } ?: SmartGenreChip("all", "Todo")
+        val isUnfiltered = genreId == "all" && mood == SmartMood.NONE && yearFilter == YearFilter.ALL && sort == CatalogSort.FEATURED
+
+        val baseSections = raw.mapNotNull { sec ->
+            val filteredItems = sec.items.filter { item ->
                 val y = item.year.toIntOrNull()
-                when (yearFilter) {
+                val okYear = when (yearFilter) {
                     YearFilter.ALL -> true
                     YearFilter.Y2026 -> y == 2026
                     YearFilter.Y2025 -> y == 2025
                     YearFilter.Y2024 -> y == 2024
                     YearFilter.CLASSIC -> y != null && y < 2024
                 }
+                okYear &&
+                    SmartCuratorEngine.matchesGenre(item, sec.title, activeGenre) &&
+                    SmartCuratorEngine.matchesMood(item, sec.title, mood)
             }
             val sorted = when (sort) {
-                CatalogSort.FEATURED -> byYear
-                CatalogSort.TOP_RATED -> byYear.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }
-                CatalogSort.NEWEST -> byYear.sortedByDescending { it.year.toIntOrNull() ?: 0 }
-                CatalogSort.ALPHA -> byYear.sortedBy { it.title.lowercase() }
+                CatalogSort.FEATURED -> filteredItems
+                CatalogSort.TOP_RATED -> filteredItems.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }
+                CatalogSort.NEWEST -> filteredItems.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+                CatalogSort.ALPHA -> filteredItems.sortedBy { it.title.lowercase() }
             }
             if (sorted.isEmpty()) null else CatalogSection(sec.title, sorted)
         }
+
+        if (isUnfiltered) {
+            val forYou = SmartCuratorEngine.buildPersonalizedSection(
+                profileName = state.activeProfile?.name ?: "ti",
+                profileData = state.profileData,
+                rawSections = raw
+            )
+            if (forYou != null) return listOf(forYou) + baseSections
+        }
+        return baseSections
     }
 
     fun loadCatalog(rootKey: String, forceRefresh: Boolean = false) {
@@ -600,11 +685,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val cached = catalogCache[rootKey]
         if (!forceRefresh && !cached.isNullOrEmpty()) {
             _uiState.update { state ->
-                val filtered = applyCatalogFilters(cached, state.catalogSort, state.yearFilter)
-                state.copy(
+                val genres = SmartCuratorEngine.genresForTab(rootKey)
+                val nextState = state.copy(availableGenres = genres, rawSections = cached)
+                val filtered = applyCatalogFilters(nextState, raw = cached)
+                nextState.copy(
                     isLoading = false,
-                    rawSections = cached,
                     sections = filtered,
+                    genreCounts = computeGenreCounts(cached, genres),
                     focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull(),
                     error = null
                 )
@@ -625,11 +712,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _uiState.update { state ->
-                    val filtered = applyCatalogFilters(sections, state.catalogSort, state.yearFilter)
-                    state.copy(
+                    val genres = SmartCuratorEngine.genresForTab(rootKey)
+                    val nextState = state.copy(availableGenres = genres, rawSections = sections)
+                    val filtered = applyCatalogFilters(nextState, raw = sections)
+                    nextState.copy(
                         isLoading = false,
-                        rawSections = sections,
                         sections = filtered,
+                        genreCounts = computeGenreCounts(sections, genres),
                         focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull(),
                         error = if (sections.isEmpty()) "No se encontró contenido disponible" else null
                     )
@@ -800,7 +889,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         _uiState.update { it.copy(isLoading = true, error = null) }
         try {
-            val vodResults = repo.search(q)
+            val vodResults = SmartCuratorEngine.rankSearchResults(q, repo.search(q))
             val liveResults = repo.searchLiveChannels(q)
             _uiState.update {
                 it.copy(

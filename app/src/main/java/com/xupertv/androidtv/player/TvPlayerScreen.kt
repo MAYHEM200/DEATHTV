@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Forward10
@@ -54,12 +55,15 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -678,10 +682,22 @@ fun TvPlayerScreen(
         )
 
         if (isBuffering) {
-            CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center),
-                color = XuperColors.GoldPrimary
-            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xAA0A0A0E), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(color = XuperColors.GoldPrimary)
+                Text(
+                    text = if (candidateUrls.size > 1 && urlIndex > 0) "Conectando servidor ${urlIndex + 1}/${candidateUrls.size}..." else "Cargando señal HD...",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         if (seekFeedbackText != null && !showOverlay) {
@@ -757,22 +773,7 @@ fun TvPlayerScreen(
             }
         }
 
-        // Skip Intro Floating Pill (+85s) for VOD series/anime during first 5 minutes
-        if (!controlsLocked && !stream.isLive && !showNextEpPrompt && positionMs in 5_000L..300_000L) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 36.dp, bottom = if (showOverlay) 128.dp else 36.dp)
-            ) {
-                PlayerHudChip("Saltar Intro +85s", Icons.Default.SkipNext, primary = true) {
-                    exoPlayer.seekTo((exoPlayer.currentPosition + 85_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
-                    seekFeedbackText = "+85s Intro"
-                    overlayInteractionTick++
-                }
-            }
-        }
-
-        // Top HUD with quality, sleep timer & server badges
+        // Top HUD with back button, title, quality, sleep timer & server badges
         AnimatedVisibility(
             visible = showOverlay && !controlsLocked && errorMessage == null,
             enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
@@ -782,10 +783,14 @@ fun TvPlayerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
-                    .padding(horizontal = 36.dp, vertical = 22.dp),
+                    .background(Brush.verticalGradient(listOf(Color(0xE6000000), Color.Transparent)))
+                    .padding(horizontal = 28.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                PlayerHudChip("Salir", Icons.AutoMirrored.Filled.ArrowBack) {
+                    exitPlayer()
+                }
+                Spacer(Modifier.width(12.dp))
                 if (stream.isLive) {
                     Box(
                         modifier = Modifier
@@ -886,21 +891,30 @@ fun TvPlayerScreen(
                     Spacer(Modifier.height(10.dp))
                 } else if (!stream.isLive && durationMs > 0L) {
                     val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().height(6.dp),
-                        color = XuperColors.GoldPrimary,
-                        trackColor = Color(0x44FFFFFF)
+                    val remainingMs = (durationMs - positionMs).coerceAtLeast(0L)
+                    Slider(
+                        value = progress,
+                        onValueChange = { frac ->
+                            val target = (frac * durationMs).toLong().coerceIn(0L, durationMs)
+                            positionMs = target
+                            exoPlayer.seekTo(target)
+                            overlayInteractionTick++
+                        },
+                        modifier = Modifier.fillMaxWidth().height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = XuperColors.GoldPrimary,
+                            inactiveTrackColor = Color(0x44FFFFFF)
+                        )
                     )
-                    Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(formatTime(positionMs), color = XuperColors.TextPrimary, fontSize = 14.sp)
-                        Text(formatTime(durationMs), color = XuperColors.TextWarm, fontSize = 14.sp)
+                        Text(formatTime(positionMs), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("-${formatTime(remainingMs)}  •  ${formatTime(durationMs)}", color = XuperColors.TextWarm, fontSize = 12.sp)
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
 
                 LazyRow(
@@ -999,7 +1013,14 @@ fun TvPlayerScreen(
                         }
                     }
 
-                    item(key = "ctrl_vol") {
+                    item(key = "ctrl_vol_down") {
+                        PlayerHudChip("Vol -", Icons.Default.VolumeDown) {
+                            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                            overlayInteractionTick++
+                        }
+                    }
+
+                    item(key = "ctrl_vol_up") {
                         PlayerHudChip("Vol +", Icons.Default.VolumeUp) {
                             audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
                             overlayInteractionTick++
