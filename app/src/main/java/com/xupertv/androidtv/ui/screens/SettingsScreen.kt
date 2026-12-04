@@ -2,11 +2,14 @@ package com.xupertv.androidtv.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -99,11 +104,11 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AppThemePreset.entries.forEachIndexed { idx, preset ->
                         val selected = preset.id.equals(profileData.themePresetId, ignoreCase = true)
-                        Button(
+                        TvFocusButton(
                             onClick = { onSelectTheme(preset) },
                             modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
-                            border = BorderStroke(if (selected) 2.5.dp else 1.dp, if (selected) Color.White else preset.deep),
-                            colors = ButtonDefaults.buttonColors(containerColor = preset.primary)
+                            containerColor = preset.primary,
+                            selected = selected
                         ) {
                             Text(
                                 text = if (selected) "✓ ${preset.label}" else preset.label,
@@ -121,11 +126,9 @@ fun SettingsScreen(
         item {
             SettingsCard("Experiencia y Mantenimiento") {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
+                    TvFocusButton(
                         onClick = onToggleUiSounds,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (profileData.uiSoundsEnabled) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
-                        )
+                        containerColor = if (profileData.uiSoundsEnabled) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
                     ) {
                         Icon(
                             imageVector = if (profileData.uiSoundsEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
@@ -139,13 +142,13 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Button(
+                    TvFocusButton(
                         onClick = onClearHistory,
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                        containerColor = XuperColors.SurfaceElevated
                     ) { Text("Limpiar historial", color = Color.White) }
-                    Button(
+                    TvFocusButton(
                         onClick = onClearCache,
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                        containerColor = XuperColors.SurfaceElevated
                     ) { Text("Limpiar caché", color = Color.White) }
                 }
             }
@@ -168,13 +171,13 @@ fun SettingsScreen(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = XuperColors.TextPrimary,
                                 unfocusedTextColor = XuperColors.TextPrimary,
-                                focusedBorderColor = XuperColors.GoldPrimary,
+                                focusedBorderColor = Color.White,
                                 unfocusedBorderColor = XuperColors.BorderSubtle
                             )
                         )
-                        Button(
+                        TvFocusButton(
                             onClick = { onSavePin(pinInput) },
-                            colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                            containerColor = XuperColors.GoldPrimary
                         ) {
                             Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White)
                             Spacer(Modifier.width(6.dp))
@@ -201,7 +204,7 @@ fun SettingsScreen(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
-                            focusedBorderColor = XuperColors.GoldPrimary,
+                            focusedBorderColor = Color.White,
                             unfocusedBorderColor = XuperColors.BorderSubtle
                         )
                     )
@@ -214,11 +217,11 @@ fun SettingsScreen(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
-                            focusedBorderColor = XuperColors.GoldPrimary,
+                            focusedBorderColor = Color.White,
                             unfocusedBorderColor = XuperColors.BorderSubtle
                         )
                     )
-                    Button(
+                    TvFocusButton(
                         onClick = {
                             if (m3uUrl.isNotBlank()) {
                                 onAddM3u(m3uName, m3uUrl)
@@ -226,7 +229,7 @@ fun SettingsScreen(
                                 m3uUrl = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                        containerColor = XuperColors.GoldPrimary
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(4.dp))
@@ -249,9 +252,9 @@ fun SettingsScreen(
                                 Text(src.name, color = XuperColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(src.url, color = XuperColors.TextMuted, fontSize = 12.sp)
                             }
-                            Button(
+                            TvFocusButton(
                                 onClick = { onRemoveM3u(src.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldBadgeBg)
+                                containerColor = XuperColors.GoldBadgeBg
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = XuperColors.GoldHighlight)
                             }
@@ -264,9 +267,9 @@ fun SettingsScreen(
         // 4. Network & Server Diagnostics
         item {
             SettingsCard("Diagnóstico de Red y Servidores") {
-                Button(
+                TvFocusButton(
                     onClick = onRunDiagnostics,
-                    colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                    containerColor = XuperColors.GoldPrimary
                 ) {
                     Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(8.dp))
@@ -312,11 +315,10 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf("SMALL" to "Pequeño", "MEDIUM" to "Mediano", "LARGE" to "Grande").forEach { (id, label) ->
                         val sel = profileData.subtitleSize == id
-                        Button(
+                        TvFocusButton(
                             onClick = { onUpdateSubtitlePrefs(id, null, null) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
-                            )
+                            containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated,
+                            selected = sel
                         ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
                     }
                 }
@@ -324,11 +326,10 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf("WHITE" to "Blanco Clásico", "YELLOW" to "Amarillo Cine").forEach { (id, label) ->
                         val sel = profileData.subtitleColor == id
-                        Button(
+                        TvFocusButton(
                             onClick = { onUpdateSubtitlePrefs(null, id, null) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
-                            )
+                            containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated,
+                            selected = sel
                         ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
                     }
                 }
@@ -336,11 +337,10 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf("es" to "Español / Latino", "en" to "Inglés", "orig" to "Original").forEach { (id, label) ->
                         val sel = profileData.preferredAudioLang == id
-                        Button(
+                        TvFocusButton(
                             onClick = { onUpdateSubtitlePrefs(null, null, id) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
-                            )
+                            containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated,
+                            selected = sel
                         ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
                     }
                 }
@@ -356,13 +356,13 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
+                    TvFocusButton(
                         onClick = onExportBackup,
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                        containerColor = XuperColors.GoldPrimary
                     ) { Text("Exportar respaldo", color = Color.White, fontWeight = FontWeight.Bold) }
-                    Button(
+                    TvFocusButton(
                         onClick = onImportBackup,
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                        containerColor = XuperColors.SurfaceElevated
                     ) { Text("Importar respaldo", color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }
             }
@@ -377,22 +377,61 @@ fun SettingsScreen(
                     fontSize = 13.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
+                    TvFocusButton(
                         onClick = onCheckUpdates,
                         enabled = !isCheckingOta,
-                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                        containerColor = XuperColors.GoldPrimary
                     ) { Text(if (isCheckingOta) "Comprobando..." else "Buscar actualizaciones", color = Color.White, fontWeight = FontWeight.Bold) }
                     if (!otaDownloadUrl.isNullOrBlank()) {
-                        Button(
+                        TvFocusButton(
                             onClick = onInstallUpdate,
                             enabled = !isCheckingOta,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                            containerColor = Color(0xFF059669)
                         ) { Text("Descargar e instalar", color = Color.White, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+fun TvFocusButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+    containerColor: Color = XuperColors.SurfaceElevated,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .scale(if (focused) 1.06f else 1f)
+            .shadow(if (focused) 12.dp else 0.dp, RoundedCornerShape(999.dp)),
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else if (selected) 1.5.dp else 1.dp,
+            color = when {
+                focused -> Color.White
+                selected -> Color(0xAAFFFFFF)
+                else -> XuperColors.BorderSubtle
+            }
+        ),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (focused && containerColor == XuperColors.SurfaceElevated) {
+                Color(0xFF2D2D3A)
+            } else {
+                containerColor
+            }
+        ),
+        contentPadding = contentPadding,
+        content = content
+    )
 }
 
 @Composable

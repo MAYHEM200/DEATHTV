@@ -275,13 +275,10 @@ fun ProfilePickerScreen(
                         }
 
                         Spacer(Modifier.height(14.dp))
-                        Button(
+                        TvFocusButton(
                             onClick = { manageMode = !manageMode },
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, if (manageMode) XuperColors.GoldPrimary else Color(0x44FFFFFF)),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (manageMode) XuperColors.GoldPrimary else Color(0x881A1A22)
-                            )
+                            containerColor = if (manageMode) XuperColors.GoldPrimary else Color(0x881A1A22),
+                            selected = manageMode
                         ) {
                             Text(
                                 text = if (manageMode) "Listo" else "Administrar perfiles",

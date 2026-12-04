@@ -544,10 +544,10 @@ private fun MainShell(
                                     Text(state.otaReleaseNotes, color = XuperColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Button(
+                            TvFocusButton(
                                 onClick = onInstallUpdate,
                                 enabled = !state.isCheckingOta,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                containerColor = Color(0xFF059669),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -557,9 +557,9 @@ private fun MainShell(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            Button(
+                            TvFocusButton(
                                 onClick = onDismissOtaBanner,
-                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated),
+                                containerColor = XuperColors.SurfaceElevated,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) { Text("Más tarde", color = Color.White, fontSize = 12.sp) }
                         }
