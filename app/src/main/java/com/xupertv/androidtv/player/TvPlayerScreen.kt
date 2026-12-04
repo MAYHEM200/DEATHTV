@@ -1,6 +1,9 @@
 package com.xupertv.androidtv.player
 
+import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.view.KeyEvent
@@ -19,6 +22,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -134,6 +139,25 @@ fun TvPlayerScreen(
     onBack: (positionMs: Long, durationMs: Long) -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context as? Activity }
+    val isTvDevice = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
+    var forcePortrait by remember { mutableStateOf(false) }
+
+    // On phones: enter fullscreen landscape during video playback and restore auto-orientation on exit
+    DisposableEffect(activity, isTvDevice, forcePortrait) {
+        if (!isTvDevice && activity != null) {
+            activity.requestedOrientation = if (forcePortrait) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+        onDispose {
+            if (!isTvDevice && activity != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val currentLiveChannel = remember(liveChannels, currentChannelCode) {
         liveChannels.firstOrNull { it.channelCode == currentChannelCode }
@@ -580,7 +604,28 @@ fun TvPlayerScreen(
             }
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(stream.isLive, controlsLocked) {
+                    detectTapGestures(
+                        onTap = {
+                            if (!controlsLocked) {
+                                showOverlay = !showOverlay
+                                overlayInteractionTick++
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            if (!controlsLocked && !stream.isLive) {
+                                val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
+                                val target = (exoPlayer.currentPosition + delta)
+                                    .coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
+                                exoPlayer.seekTo(target)
+                                seekFeedbackText = if (delta < 0) "-10s" else "+10s"
+                                overlayInteractionTick++
+                            }
+                        }
+                    )
+                },
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
@@ -950,6 +995,15 @@ fun TvPlayerScreen(
                         PlayerHudChip("Bloquear", Icons.Default.Lock) {
                             controlsLocked = true
                             showOverlay = false
+                        }
+                    }
+
+                    if (!isTvDevice) {
+                        item(key = "ctrl_rotate") {
+                            PlayerHudChip(if (forcePortrait) "Horizontal" else "Vertical", Icons.Default.AspectRatio) {
+                                forcePortrait = !forcePortrait
+                                overlayInteractionTick++
+                            }
                         }
                     }
 

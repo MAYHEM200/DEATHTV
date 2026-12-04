@@ -7,6 +7,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -57,6 +59,7 @@ import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.ui.theme.AppThemePreset
 import com.xupertv.androidtv.ui.theme.XuperColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     activeProfile: UserProfile?,
@@ -101,7 +104,10 @@ fun SettingsScreen(
         // 1. Theme Selector per Profile
         item {
             SettingsCard("Tema visual del perfil") {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AppThemePreset.entries.forEachIndexed { idx, preset ->
                         val selected = preset.id.equals(profileData.themePresetId, ignoreCase = true)
                         TvFocusButton(
@@ -125,7 +131,10 @@ fun SettingsScreen(
         // 2. UI Sound & Maintenance
         item {
             SettingsCard("Experiencia y Mantenimiento") {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     TvFocusButton(
                         onClick = onToggleUiSounds,
                         containerColor = if (profileData.uiSoundsEnabled) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
@@ -312,7 +321,7 @@ fun SettingsScreen(
         item {
             SettingsCard(title = "Subtítulos y Audio por Defecto") {
                 Text("Tamaño de subtítulos", color = XuperColors.TextSecondary, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("SMALL" to "Pequeño", "MEDIUM" to "Mediano", "LARGE" to "Grande").forEach { (id, label) ->
                         val sel = profileData.subtitleSize == id
                         TvFocusButton(
@@ -323,7 +332,7 @@ fun SettingsScreen(
                     }
                 }
                 Text("Color de subtítulos", color = XuperColors.TextSecondary, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("WHITE" to "Blanco Clásico", "YELLOW" to "Amarillo Cine").forEach { (id, label) ->
                         val sel = profileData.subtitleColor == id
                         TvFocusButton(
@@ -334,7 +343,7 @@ fun SettingsScreen(
                     }
                 }
                 Text("Idioma de audio preferido", color = XuperColors.TextSecondary, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("es" to "Español / Latino", "en" to "Inglés", "orig" to "Original").forEach { (id, label) ->
                         val sel = profileData.preferredAudioLang == id
                         TvFocusButton(
@@ -355,7 +364,7 @@ fun SettingsScreen(
                     color = XuperColors.TextSecondary,
                     fontSize = 13.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvFocusButton(
                         onClick = onExportBackup,
                         containerColor = XuperColors.GoldPrimary
@@ -376,7 +385,7 @@ fun SettingsScreen(
                     color = XuperColors.TextSecondary,
                     fontSize = 13.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvFocusButton(
                         onClick = { if (!isCheckingOta) onCheckUpdates() },
                         containerColor = XuperColors.GoldPrimary

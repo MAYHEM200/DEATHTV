@@ -41,9 +41,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -109,6 +111,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -395,6 +398,8 @@ private fun MainShell(
         label = "ambientGlow"
     )
 
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -413,7 +418,13 @@ private fun MainShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 72.dp)
+                    .then(
+                        if (isCompact) {
+                            Modifier.statusBarsPadding().navigationBarsPadding().padding(top = 54.dp, bottom = 62.dp)
+                        } else {
+                            Modifier.padding(start = 72.dp)
+                        }
+                    )
                     .focusGroup()
                     .onFocusChanged { if (it.hasFocus) railExpanded = false }
                     .background(
@@ -421,7 +432,12 @@ private fun MainShell(
                             listOf(animatedGlow, XuperColors.BgCanvas, XuperColors.BgBlack)
                         )
                     )
-                    .padding(top = 18.dp, start = 20.dp, end = 24.dp, bottom = 14.dp)
+                    .padding(
+                        top = if (isCompact) 8.dp else 18.dp,
+                        start = if (isCompact) 14.dp else 20.dp,
+                        end = if (isCompact) 14.dp else 24.dp,
+                        bottom = if (isCompact) 8.dp else 14.dp
+                    )
             ) {
                 when (state.selectedTab) {
                     NavTab.LIVE -> LiveTvContent(
@@ -596,12 +612,14 @@ private fun MainShell(
                     }
                 }
 
-                // Colombia Clock (America/Bogota) at Top-Right
-                LiveColombiaClock(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 4.dp)
-                )
+                // Colombia Clock (America/Bogota) at Top-Right (TV/Tablet only; phones use MobileTopBar)
+                if (!isCompact) {
+                    LiveColombiaClock(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 4.dp, end = 4.dp)
+                    )
+                }
 
                 // Floating Live TV PiP Player at Bottom-Right
                 val pip = state.pipPlayback
@@ -638,26 +656,44 @@ private fun MainShell(
                 }
             }
 
-            // Lightweight overlay scrim when rail is expanded (zero content relayout)
-            if (railExpanded) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 206.dp)
-                        .background(Color(0x66000000))
+            if (isCompact) {
+                // Phone Top Bar (DEATH TV brand + Anime/Kids quick pills + Settings + Profile)
+                MobileTopBar(
+                    activeProfile = state.activeProfile,
+                    selectedTab = state.selectedTab,
+                    onSelectTab = onSelectTab,
+                    onSwitchProfile = onSwitchProfile,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+                // Phone Bottom Navigation Bar
+                MobileBottomNavBar(
+                    isKids = state.activeProfile?.isKids == true,
+                    selectedTab = state.selectedTab,
+                    onSelectTab = onSelectTab,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            } else {
+                // Lightweight overlay scrim when rail is expanded (zero content relayout)
+                if (railExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 206.dp)
+                            .background(Color(0x66000000))
+                    )
+                }
+
+                // Floating overlay NavRail: never resizes or re-measures catalog content
+                TvNavRail(
+                    activeProfile = state.activeProfile,
+                    selectedTab = state.selectedTab,
+                    expanded = railExpanded,
+                    onRailFocusChanged = { hasFocus -> if (hasFocus) railExpanded = true },
+                    onSelectTab = onSelectTab,
+                    onEnterContent = moveFocusToContent,
+                    onSwitchProfile = onSwitchProfile
                 )
             }
-
-            // Floating overlay NavRail: never resizes or re-measures catalog content
-            TvNavRail(
-                activeProfile = state.activeProfile,
-                selectedTab = state.selectedTab,
-                expanded = railExpanded,
-                onRailFocusChanged = { hasFocus -> if (hasFocus) railExpanded = true },
-                onSelectTab = onSelectTab,
-                onEnterContent = moveFocusToContent,
-                onSwitchProfile = onSwitchProfile
-            )
         }
 
         if (showScreensaver) {
@@ -668,6 +704,146 @@ private fun MainShell(
                     lastActivityMs = System.currentTimeMillis()
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun MobileTopBar(
+    activeProfile: UserProfile?,
+    selectedTab: NavTab,
+    onSelectTab: (NavTab) -> Unit,
+    onSwitchProfile: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .height(54.dp)
+            .background(Color(0xF00B0B10))
+            .border(width = 1.dp, color = Color(0xFF1F1F28))
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.death_tv_logo),
+            contentDescription = "DEATH TV",
+            modifier = Modifier.size(28.dp)
+        )
+        Text("DEATH", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+        Text("TV", color = XuperColors.GoldPrimary, fontSize = 15.sp, fontWeight = FontWeight.Black)
+        Spacer(Modifier.weight(1f))
+        if (activeProfile?.isKids != true) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selectedTab == NavTab.ANIME) XuperColors.GoldPrimary else Color(0xFF1B1B24))
+                    .clickable { onSelectTab(NavTab.ANIME) }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text("Anime", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selectedTab == NavTab.KIDS) XuperColors.GoldPrimary else Color(0xFF1B1B24))
+                    .clickable { onSelectTab(NavTab.KIDS) }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text("Kids", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(if (selectedTab == NavTab.SETTINGS) XuperColors.GoldPrimary else Color(0xFF1B1B24))
+                .clickable { onSelectTab(NavTab.SETTINGS) },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        if (activeProfile != null) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(activeProfile.colorHex))
+                    .clickable(onClick = onSwitchProfile),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(activeProfile.name.take(1).uppercase(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileBottomNavBar(
+    isKids: Boolean,
+    selectedTab: NavTab,
+    onSelectTab: (NavTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tabs = remember(isKids) {
+        if (isKids) {
+            listOf(NavTab.KIDS, NavTab.MY_LIST, NavTab.SEARCH, NavTab.SETTINGS)
+        } else {
+            listOf(NavTab.MOVIES, NavTab.SERIES, NavTab.LIVE, NavTab.MY_LIST, NavTab.SEARCH)
+        }
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .height(62.dp)
+            .background(Color(0xF50B0B10))
+            .border(width = 1.dp, color = Color(0xFF1F1F28))
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        tabs.forEach { tab ->
+            val selected = tab == selectedTab
+            val icon = when (tab) {
+                NavTab.MOVIES -> Icons.Default.Movie
+                NavTab.SERIES -> Icons.Default.Tv
+                NavTab.ANIME -> Icons.Default.Animation
+                NavTab.KIDS -> Icons.Default.ChildCare
+                NavTab.LIVE -> Icons.Default.LiveTv
+                NavTab.MY_LIST -> Icons.Default.Bookmark
+                NavTab.SEARCH -> Icons.Default.Search
+                NavTab.SETTINGS -> Icons.Default.Settings
+            }
+            val shortLabel = when (tab) {
+                NavTab.LIVE -> "En Vivo"
+                else -> tab.label
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectTab(tab) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = shortLabel,
+                    tint = if (selected) XuperColors.GoldPrimary else XuperColors.TextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = shortLabel,
+                    color = if (selected) Color.White else XuperColors.TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -1643,6 +1819,7 @@ private fun LiveTvContent(
 ) {
     var focusedChannel by remember(channels) { mutableStateOf(channels.firstOrNull()) }
     var reminderToast by remember { mutableStateOf<String?>(null) }
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Live TV Spotlight Preview Banner with Live EPG
@@ -1654,7 +1831,7 @@ private fun LiveTvContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(106.dp)
+                .height(if (isCompact) 92.dp else 106.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(
                     Brush.horizontalGradient(
@@ -1662,22 +1839,22 @@ private fun LiveTvContent(
                     )
                 )
                 .border(1.dp, spotGrad.first().copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 18.dp, vertical = 10.dp)
+                .padding(horizontal = if (isCompact) 12.dp else 18.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(end = 132.dp),
+                modifier = Modifier.fillMaxSize().padding(end = if (isCompact) 0.dp else 132.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(if (isCompact) 44.dp else 56.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Brush.linearGradient(spotGrad))
                         .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(spotAbbr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 0.5.sp)
+                    Text(spotAbbr, color = Color.White, fontSize = if (isCompact) 12.sp else 15.sp, fontWeight = FontWeight.Black, letterSpacing = 0.5.sp)
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -1692,7 +1869,7 @@ private fun LiveTvContent(
                         Text(
                             text = spotlight?.name ?: "TV en Vivo • DEATH TV",
                             color = XuperColors.TextPrimary,
-                            fontSize = 18.sp,
+                            fontSize = if (isCompact) 15.sp else 18.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1703,67 +1880,94 @@ private fun LiveTvContent(
                         Text(
                             text = "Ahora: ${spotlightEpg.nowTitle} (${spotlightEpg.timeRange})  •  Sig: ${spotlightEpg.nextTitle}",
                             color = XuperColors.TextWarm,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(4.dp))
                         LinearProgressIndicator(
                             progress = { spotlightEpg.progress },
-                            modifier = Modifier.fillMaxWidth(0.75f).height(3.dp),
+                            modifier = Modifier.fillMaxWidth(if (isCompact) 1f else 0.75f).height(3.dp),
                             color = XuperColors.GoldPrimary,
                             trackColor = Color(0x33FFFFFF)
                         )
                     }
                 }
 
-                OutlinedTextField(
-                    value = filterQuery,
-                    onValueChange = onFilterChange,
-                    singleLine = true,
-                    placeholder = { Text("Filtrar canal...", color = XuperColors.TextMuted, fontSize = 13.sp) },
-                    modifier = Modifier.width(196.dp).height(48.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = XuperColors.TextPrimary,
-                        unfocusedTextColor = XuperColors.TextPrimary,
-                        focusedBorderColor = XuperColors.GoldPrimary,
-                        unfocusedBorderColor = XuperColors.BorderSubtle
+                if (!isCompact) {
+                    OutlinedTextField(
+                        value = filterQuery,
+                        onValueChange = onFilterChange,
+                        singleLine = true,
+                        placeholder = { Text("Filtrar canal...", color = XuperColors.TextMuted, fontSize = 13.sp) },
+                        modifier = Modifier.width(196.dp).height(48.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = XuperColors.GoldPrimary,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
                     )
-                )
+                }
             }
+        }
+
+        if (isCompact) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = filterQuery,
+                onValueChange = onFilterChange,
+                singleLine = true,
+                placeholder = { Text("Filtrar canal...", color = XuperColors.TextMuted, fontSize = 13.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = XuperColors.TextPrimary,
+                    unfocusedTextColor = XuperColors.TextPrimary,
+                    focusedBorderColor = XuperColors.GoldPrimary,
+                    unfocusedBorderColor = XuperColors.BorderSubtle
+                )
+            )
         }
 
         Spacer(Modifier.height(8.dp))
 
-        // Live TV Smart Tools Row (Signal Health Checker, Hide Dead, Reminder)
-        Row(
+        // Live TV Smart Tools Row (scrollable for both phone & TV)
+        LazyRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChipTv(
-                label = if (isCheckingSignals) "Verificando señales..." else "Verificar señales",
-                selected = isCheckingSignals,
-                onClick = onCheckSignals
-            )
-            if (deadChannelCodes.isNotEmpty()) {
+            item(key = "tool_check") {
                 FilterChipTv(
-                    label = if (hideDeadChannels) "Mostrar todos (${deadChannelCodes.size} caídos)" else "Ocultar caídos (${deadChannelCodes.size})",
-                    selected = hideDeadChannels,
-                    onClick = onToggleHideDead
+                    label = if (isCheckingSignals) "Verificando señales..." else "Verificar señales",
+                    selected = isCheckingSignals,
+                    onClick = onCheckSignals
                 )
+            }
+            if (deadChannelCodes.isNotEmpty()) {
+                item(key = "tool_hide") {
+                    FilterChipTv(
+                        label = if (hideDeadChannels) "Mostrar todos (${deadChannelCodes.size} caídos)" else "Ocultar caídos (${deadChannelCodes.size})",
+                        selected = hideDeadChannels,
+                        onClick = onToggleHideDead
+                    )
+                }
             }
             if (spotlight != null) {
-                FilterChipTv(
-                    label = "🔔 Recordar ${spotlight.name.take(12)} (+5m)",
-                    selected = false,
-                    onClick = {
-                        onAddReminder(spotlight)
-                        reminderToast = "Recordatorio programado para ${spotlight.name} en 5 min"
-                    }
-                )
+                item(key = "tool_rem") {
+                    FilterChipTv(
+                        label = "🔔 Recordar ${spotlight.name.take(12)} (+5m)",
+                        selected = false,
+                        onClick = {
+                            onAddReminder(spotlight)
+                            reminderToast = "Recordatorio programado para ${spotlight.name} en 5 min"
+                        }
+                    )
+                }
             }
             if (!reminderToast.isNullOrBlank()) {
-                Text(reminderToast.orEmpty(), color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                item(key = "tool_toast") {
+                    Text(reminderToast.orEmpty(), color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -1794,9 +1998,9 @@ private fun LiveTvContent(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 225.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    columns = GridCells.Adaptive(minSize = if (isCompact) 158.dp else 225.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp, start = 4.dp, end = 4.dp)
                 ) {
                     itemsIndexed(channels, key = { _, it -> "${it.channelCode}_${it.channelNumber}" }) { _, ch ->
@@ -2033,9 +2237,10 @@ private fun SearchContent(
         }
     }
 
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(end = 132.dp),
+            modifier = Modifier.fillMaxWidth().padding(end = if (isCompact) 0.dp else 132.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -2377,20 +2582,18 @@ private fun DetailScreen(
                 )
         )
 
+        val isCompact = LocalConfiguration.current.screenWidthDp < 600
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 34.dp),
+                .then(if (isCompact) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+                .padding(horizontal = if (isCompact) 16.dp else 34.dp),
             contentPadding = PaddingValues(top = 20.dp, bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item(key = "hero_detail") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                val posterContent: @Composable () -> Unit = {
                     AsyncImage(
                         model = detail.posterUrl,
                         placeholder = painterResource(id = R.drawable.bg_placeholder_vertical),
@@ -2398,15 +2601,16 @@ private fun DetailScreen(
                         contentDescription = detail.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .width(156.dp)
-                            .height(224.dp)
+                            .width(if (isCompact) 142.dp else 156.dp)
+                            .height(if (isCompact) 206.dp else 224.dp)
                             .shadow(20.dp, RoundedCornerShape(16.dp))
                             .clip(RoundedCornerShape(16.dp))
                             .border(1.5.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
                             .background(XuperColors.SurfaceCard)
                     )
-
-                    Column(modifier = Modifier.weight(1f)) {
+                }
+                val infoContent: @Composable (Modifier) -> Unit = { mod ->
+                    Column(modifier = mod) {
                         Text(
                             text = if (detail.isSeries) "DEATH TV • SERIE" else "DEATH TV • PELÍCULA",
                             color = XuperColors.GoldPrimary,
@@ -2418,20 +2622,20 @@ private fun DetailScreen(
                         Text(
                             text = detail.title,
                             color = XuperColors.TextPrimary,
-                            fontSize = 30.sp,
+                            fontSize = if (isCompact) 24.sp else 30.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            lineHeight = 34.sp,
+                            lineHeight = if (isCompact) 28.sp else 34.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(10.dp))
 
                         // Rich Metadata Pills
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (detail.score.isNotBlank()) MetaBadge("★ ${detail.score}", star = true)
-                            if (detail.year.isNotBlank()) MetaBadge(detail.year)
-                            MetaBadge("HD 1080p", accent = true)
-                            MetaBadge("LAT / SUB")
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (detail.score.isNotBlank()) item { MetaBadge("★ ${detail.score}", star = true) }
+                            if (detail.year.isNotBlank()) item { MetaBadge(detail.year) }
+                            item { MetaBadge("HD 1080p", accent = true) }
+                            item { MetaBadge("LAT / SUB") }
                         }
 
                         Spacer(Modifier.height(14.dp))
@@ -2449,8 +2653,8 @@ private fun DetailScreen(
                             Text(
                                 text = detail.description.ifBlank { "Disponible en alta definición para reproducción inmediata en DEATH TV." },
                                 color = XuperColors.TextWarm,
-                                fontSize = 15.sp,
-                                lineHeight = 22.sp,
+                                fontSize = if (isCompact) 14.sp else 15.sp,
+                                lineHeight = 21.sp,
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2458,41 +2662,68 @@ private fun DetailScreen(
 
                         Spacer(Modifier.height(14.dp))
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            TvActionButton(
-                                label = playLabel,
-                                primary = true,
-                                icon = Icons.Default.PlayArrow,
-                                modifier = Modifier
-                                    .focusRequester(playFocus)
-                                    .then(heroKeepTopModifier),
-                                onClick = onPlayMovie
-                            )
-                            TvActionButton(
-                                label = if (isFavorite) "En Mi Lista" else "Mi Lista",
-                                primary = false,
-                                icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
-                                modifier = heroKeepTopModifier,
-                                onClick = onToggleFavorite
-                            )
-                            TvActionButton(
-                                label = "Tráiler",
-                                primary = false,
-                                modifier = heroKeepTopModifier,
-                                onClick = onWatchTrailer
-                            )
-                            TvActionButton(
-                                label = "Volver",
-                                primary = false,
-                                modifier = heroKeepTopModifier,
-                                onClick = onBack
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            item {
+                                TvActionButton(
+                                    label = playLabel,
+                                    primary = true,
+                                    icon = Icons.Default.PlayArrow,
+                                    modifier = Modifier
+                                        .focusRequester(playFocus)
+                                        .then(heroKeepTopModifier),
+                                    onClick = onPlayMovie
+                                )
+                            }
+                            item {
+                                TvActionButton(
+                                    label = if (isFavorite) "En Mi Lista" else "Mi Lista",
+                                    primary = false,
+                                    icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = onToggleFavorite
+                                )
+                            }
+                            item {
+                                TvActionButton(
+                                    label = "Tráiler",
+                                    primary = false,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = onWatchTrailer
+                                )
+                            }
+                            item {
+                                TvActionButton(
+                                    label = "Volver",
+                                    primary = false,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = onBack
+                                )
+                            }
                         }
 
                         if (!error.isNullOrBlank()) {
                             Spacer(Modifier.height(10.dp))
                             Text(error, color = Color(0xFFF87171), fontSize = 14.sp)
                         }
+                    }
+                }
+                if (isCompact) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        posterContent()
+                        infoContent(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        posterContent()
+                        infoContent(Modifier.weight(1f))
                     }
                 }
             }

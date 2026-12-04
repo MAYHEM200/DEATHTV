@@ -23,9 +23,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -112,6 +116,7 @@ fun ProfilePickerScreen(
         label = "profileAmbient"
     )
     val firstProfileFocus = remember { FocusRequester() }
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     LaunchedEffect(showCreateDialog, pinChallengeProfile, profiles.size) {
         if (!showCreateDialog && pinChallengeProfile == null) {
@@ -135,35 +140,38 @@ fun ProfilePickerScreen(
                     radius = 950f
                 )
             )
+            .then(if (isCompact) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
     ) {
         // Top Cinema Header: Brand + Colombia Clock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 42.dp, vertical = 26.dp),
+                .padding(horizontal = if (isCompact) 18.dp else 42.dp, vertical = if (isCompact) 14.dp else 26.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.death_tv_logo),
                     contentDescription = "DEATH TV",
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(if (isCompact) 30.dp else 38.dp)
                 )
-                Text("DEATH", color = XuperColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
-                Text("TV", color = XuperColors.GoldPrimary, fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text("CINEMA TV", color = XuperColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("DEATH", color = XuperColors.TextPrimary, fontSize = if (isCompact) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                Text("TV", color = XuperColors.GoldPrimary, fontSize = if (isCompact) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                if (!isCompact) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0x22FFFFFF), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("CINEMA TV", color = XuperColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                    }
                 }
             }
             LiveColombiaClock()
@@ -339,7 +347,7 @@ private fun PinEntryPanel(
         shape = RoundedCornerShape(20.dp),
         color = XuperColors.SurfaceCard,
         border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
-        modifier = Modifier.width(420.dp)
+        modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 420.dp)
     ) {
         Column(
             modifier = Modifier.padding(28.dp),
@@ -639,7 +647,7 @@ private fun CreateProfilePanel(
         shape = RoundedCornerShape(20.dp),
         color = XuperColors.SurfaceCard,
         border = BorderStroke(1.5.dp, XuperColors.GoldDeep),
-        modifier = Modifier.width(540.dp)
+        modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 540.dp)
     ) {
         Column(
             modifier = Modifier.padding(24.dp),
