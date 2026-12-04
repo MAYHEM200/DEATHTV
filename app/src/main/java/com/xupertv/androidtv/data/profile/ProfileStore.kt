@@ -1,0 +1,588 @@
+package com.xupertv.androidtv.data.profile
+
+import android.content.Context
+import com.xupertv.androidtv.data.model.LiveChannel
+import com.xupertv.androidtv.data.model.MediaItem
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class UserProfile(
+    val id: String,
+    val name: String,
+    val colorHex: Long,
+    val isKids: Boolean = false,
+    val pin: String = "",
+    val avatarStyle: String = "CLASSIC"
+)
+
+data class CustomM3uSource(
+    val id: String,
+    val name: String,
+    val url: String
+)
+
+data class WatchHistoryEntry(
+    val item: MediaItem,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val episodeLabel: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val progressFraction: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+data class ProfileData(
+    val history: List<WatchHistoryEntry> = emptyList(),
+    val favorites: List<MediaItem> = emptyList(),
+    val favoriteChannels: List<LiveChannel> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
+    val customM3uSources: List<CustomM3uSource> = emptyList(),
+    val uiSoundsEnabled: Boolean = true,
+    val themePresetId: String = "CRIMSON",
+    val watchedEpisodes: Set<String> = emptySet(),
+    val subtitleSize: String = "MEDIUM",
+    val subtitleColor: String = "WHITE",
+    val preferredAudioLang: String = "es"
+)
+
+class ProfileStore(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val file = File(appContext.filesDir, "death_tv_profiles_v1.json")
+
+    companion object {
+        val AVATAR_COLORS = listOf(
+            0xFFE50914L, // Crimson Red
+            0xFF2563EBL, // Royal Blue
+            0xFF10B981L, // Emerald Green
+            0xFF9333EAL, // Electric Purple
+            0xFFF59E0BL, // Amber Gold
+            0xFFEC4899L  // Neon Pink
+        )
+
+        val AVATAR_STYLES = listOf(
+            "CLASSIC" to "Clásico",
+            "COOL" to "Gafas",
+            "STAR" to "Estrella",
+            "ROBOT" to "Robot",
+            "CAT" to "Gato",
+            "CROWN" to "Corona"
+        )
+
+        private fun defaultProfiles(): List<UserProfile> = listOf(
+            UserProfile("death_main", "Death", 0xFFE50914L, isKids = false, pin = "", avatarStyle = "CROWN"),
+            UserProfile("guest", "Invitado", 0xFF2563EBL, isKids = false, pin = "", avatarStyle = "COOL"),
+            UserProfile("kids", "Kids", 0xFF10B981L, isKids = true, pin = "", avatarStyle = "STAR")
+        )
+    }
+
+    private var rootJson: JSONObject = loadOrInit()
+
+    private fun loadOrInit(): JSONObject {
+        if (file.exists()) {
+            try {
+                val parsed = JSONObject(file.readText(Charsets.UTF_8))
+                if (parsed.optJSONArray("profiles")?.length() ?: 0 > 0) {
+                    return parsed
+                }
+            } catch (_: Exception) {}
+        }
+        val fresh = JSONObject()
+        val arr = JSONArray()
+        defaultProfiles().forEach { p -> arr.put(profileToJson(p)) }
+        fresh.put("profiles", arr)
+        fresh.put("data", JSONObject())
+        save(fresh)
+        return fresh
+    }
+
+    @Synchronized
+    private fun save(obj: JSONObject = rootJson) {
+        try {
+            file.writeText(obj.toString(), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    @Synchronized
+    fun getProfiles(): List<UserProfile> {
+        val arr = rootJson.optJSONArray("profiles") ?: return defaultProfiles()
+        val list = mutableListOf<UserProfile>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(
+                UserProfile(
+                    id = o.optString("id", "p_$i"),
+                    name = o.optString("name", "Perfil"),
+                    colorHex = o.optLong("colorHex", 0xFFE50914L),
+                    isKids = o.optBoolean("isKids", false),
+                    pin = o.optString("pin", ""),
+                    avatarStyle = o.optString("avatarStyle", "CLASSIC")
+                )
+            )
+        }
+        return list.ifEmpty { defaultProfiles() }
+    }
+
+    @Synchronized
+    fun createProfile(
+        name: String,
+        colorHex: Long,
+        isKids: Boolean,
+        pin: String = "",
+        avatarStyle: String = "CLASSIC"
+    ): UserProfile {
+        val cleanName = name.trim().ifBlank { "Usuario" }.take(18)
+        val cleanPin = pin.filter { it.isDigit() }.take(4)
+        val profile = UserProfile(
+            id = "p_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            colorHex = colorHex,
+            isKids = isKids,
+            pin = if (cleanPin.length == 4) cleanPin else "",
+            avatarStyle = avatarStyle
+        )
+        val arr = rootJson.optJSONArray("profiles") ?: JSONArray().also { rootJson.put("profiles", it) }
+        arr.put(profileToJson(profile))
+        save()
+        return profile
+    }
+
+    @Synchronized
+    fun updateProfile(
+        profileId: String,
+        name: String,
+        colorHex: Long,
+        isKids: Boolean,
+        pin: String,
+        avatarStyle: String
+    ): List<UserProfile> {
+        val cleanName = name.trim().ifBlank { "Usuario" }.take(18)
+        val cleanPin = pin.filter { it.isDigit() }.take(4)
+        val updated = getProfiles().map {
+            if (it.id == profileId) {
+                it.copy(
+                    name = cleanName,
+                    colorHex = colorHex,
+                    isKids = isKids,
+                    pin = if (cleanPin.length == 4) cleanPin else "",
+                    avatarStyle = avatarStyle
+                )
+            } else it
+        }
+        val arr = JSONArray()
+        updated.forEach { arr.put(profileToJson(it)) }
+        rootJson.put("profiles", arr)
+        save()
+        return updated
+    }
+
+    @Synchronized
+    fun updateProfilePin(profileId: String, newPin: String): List<UserProfile> {
+        val cleanPin = newPin.filter { it.isDigit() }.take(4)
+        val updated = getProfiles().map {
+            if (it.id == profileId) it.copy(pin = if (cleanPin.length == 4) cleanPin else "") else it
+        }
+        val arr = JSONArray()
+        updated.forEach { arr.put(profileToJson(it)) }
+        rootJson.put("profiles", arr)
+        save()
+        return updated
+    }
+
+    @Synchronized
+    fun deleteProfile(profileId: String): List<UserProfile> {
+        val current = getProfiles()
+        if (current.size <= 1) return current
+        val filtered = current.filter { it.id != profileId }
+        val arr = JSONArray()
+        filtered.forEach { arr.put(profileToJson(it)) }
+        rootJson.put("profiles", arr)
+        rootJson.optJSONObject("data")?.remove(profileId)
+        save()
+        return filtered
+    }
+
+    @Synchronized
+    fun getProfileData(profileId: String): ProfileData {
+        val dataRoot = rootJson.optJSONObject("data") ?: return ProfileData()
+        val pObj = dataRoot.optJSONObject(profileId) ?: return ProfileData()
+
+        val history = mutableListOf<WatchHistoryEntry>()
+        val hArr = pObj.optJSONArray("history")
+        if (hArr != null) {
+            for (i in 0 until hArr.length()) {
+                val ho = hArr.optJSONObject(i) ?: continue
+                val item = jsonToMediaItem(ho.optJSONObject("item") ?: continue) ?: continue
+                history.add(
+                    WatchHistoryEntry(
+                        item = item,
+                        positionMs = ho.optLong("positionMs", 0L),
+                        durationMs = ho.optLong("durationMs", 0L),
+                        episodeLabel = ho.optString("episodeLabel", ""),
+                        updatedAt = ho.optLong("updatedAt", 0L)
+                    )
+                )
+            }
+        }
+
+        val favorites = mutableListOf<MediaItem>()
+        val fArr = pObj.optJSONArray("favorites")
+        if (fArr != null) {
+            for (i in 0 until fArr.length()) {
+                val item = fArr.optJSONObject(i)?.let { jsonToMediaItem(it) }
+                if (item != null) favorites.add(item)
+            }
+        }
+
+        val favChannels = mutableListOf<LiveChannel>()
+        val cArr = pObj.optJSONArray("favoriteChannels")
+        if (cArr != null) {
+            for (i in 0 until cArr.length()) {
+                val co = cArr.optJSONObject(i) ?: continue
+                val code = co.optString("channelCode", "")
+                if (code.isBlank()) continue
+                favChannels.add(
+                    LiveChannel(
+                        channelCode = code,
+                        channelNumber = co.optInt("channelNumber", i + 1),
+                        name = co.optString("name", "Canal"),
+                        logoUrl = co.optString("logoUrl", ""),
+                        streamUrl = co.optString("streamUrl", ""),
+                        categoryName = co.optString("categoryName", "Favoritos")
+                    )
+                )
+            }
+        }
+
+        val searches = mutableListOf<String>()
+        val sArr = pObj.optJSONArray("recentSearches")
+        if (sArr != null) {
+            for (i in 0 until sArr.length()) {
+                val s = sArr.optString(i, "")
+                if (s.isNotBlank()) searches.add(s)
+            }
+        }
+
+        val customM3us = mutableListOf<CustomM3uSource>()
+        val mArr = pObj.optJSONArray("customM3uSources")
+        if (mArr != null) {
+            for (i in 0 until mArr.length()) {
+                val mo = mArr.optJSONObject(i) ?: continue
+                val url = mo.optString("url", "")
+                if (url.isBlank()) continue
+                customM3us.add(
+                    CustomM3uSource(
+                        id = mo.optString("id", "m3u_$i"),
+                        name = mo.optString("name", "Lista M3U"),
+                        url = url
+                    )
+                )
+            }
+        }
+
+        val watched = mutableSetOf<String>()
+        val wArr = pObj.optJSONArray("watchedEpisodes")
+        if (wArr != null) {
+            for (i in 0 until wArr.length()) {
+                val wid = wArr.optString(i, "")
+                if (wid.isNotBlank()) watched.add(wid)
+            }
+        }
+
+        return ProfileData(
+            history = history.sortedByDescending { it.updatedAt },
+            favorites = favorites,
+            favoriteChannels = favChannels,
+            recentSearches = searches,
+            customM3uSources = customM3us,
+            uiSoundsEnabled = pObj.optBoolean("uiSoundsEnabled", true),
+            themePresetId = pObj.optString("themePresetId", "CRIMSON"),
+            watchedEpisodes = watched,
+            subtitleSize = pObj.optString("subtitleSize", "MEDIUM"),
+            subtitleColor = pObj.optString("subtitleColor", "WHITE"),
+            preferredAudioLang = pObj.optString("preferredAudioLang", "es")
+        )
+    }
+
+    @Synchronized
+    private fun saveProfileData(profileId: String, data: ProfileData) {
+        val dataRoot = rootJson.optJSONObject("data") ?: JSONObject().also { rootJson.put("data", it) }
+        val pObj = JSONObject()
+
+        val hArr = JSONArray()
+        data.history.take(30).forEach { h ->
+            hArr.put(
+                JSONObject().apply {
+                    put("item", mediaItemToJson(h.item))
+                    put("positionMs", h.positionMs)
+                    put("durationMs", h.durationMs)
+                    put("episodeLabel", h.episodeLabel)
+                    put("updatedAt", h.updatedAt)
+                }
+            )
+        }
+        pObj.put("history", hArr)
+
+        val fArr = JSONArray()
+        data.favorites.take(100).forEach { fArr.put(mediaItemToJson(it)) }
+        pObj.put("favorites", fArr)
+
+        val cArr = JSONArray()
+        data.favoriteChannels.take(100).forEach { ch ->
+            cArr.put(
+                JSONObject().apply {
+                    put("channelCode", ch.channelCode)
+                    put("channelNumber", ch.channelNumber)
+                    put("name", ch.name)
+                    put("logoUrl", ch.logoUrl)
+                    put("streamUrl", ch.streamUrl)
+                    put("categoryName", ch.categoryName)
+                }
+            )
+        }
+        pObj.put("favoriteChannels", cArr)
+
+        val sArr = JSONArray()
+        data.recentSearches.take(10).forEach { sArr.put(it) }
+        pObj.put("recentSearches", sArr)
+
+        val mArr = JSONArray()
+        data.customM3uSources.take(15).forEach { m ->
+            mArr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("name", m.name)
+                    put("url", m.url)
+                }
+            )
+        }
+        pObj.put("customM3uSources", mArr)
+        pObj.put("uiSoundsEnabled", data.uiSoundsEnabled)
+        pObj.put("themePresetId", data.themePresetId)
+        val wArr = JSONArray()
+        data.watchedEpisodes.take(500).forEach { wArr.put(it) }
+        pObj.put("watchedEpisodes", wArr)
+        pObj.put("subtitleSize", data.subtitleSize)
+        pObj.put("subtitleColor", data.subtitleColor)
+        pObj.put("preferredAudioLang", data.preferredAudioLang)
+
+        dataRoot.put(profileId, pObj)
+        save()
+    }
+
+    @Synchronized
+    fun recordWatchProgress(
+        profileId: String,
+        item: MediaItem,
+        positionMs: Long,
+        durationMs: Long,
+        episodeLabel: String = ""
+    ): ProfileData {
+        val current = getProfileData(profileId)
+        val entry = WatchHistoryEntry(
+            item = item,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            episodeLabel = episodeLabel,
+            updatedAt = System.currentTimeMillis()
+        )
+        val updatedHistory = listOf(entry) + current.history.filter { it.item.contentId != item.contentId }
+        val next = current.copy(history = updatedHistory.take(30))
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun clearHistory(profileId: String): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(history = emptyList())
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun toggleFavorite(profileId: String, item: MediaItem): ProfileData {
+        val current = getProfileData(profileId)
+        val exists = current.favorites.any { it.contentId == item.contentId }
+        val updated = if (exists) {
+            current.favorites.filter { it.contentId != item.contentId }
+        } else {
+            listOf(item) + current.favorites
+        }
+        val next = current.copy(favorites = updated)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun toggleFavoriteChannel(profileId: String, channel: LiveChannel): ProfileData {
+        val current = getProfileData(profileId)
+        val exists = current.favoriteChannels.any { it.channelCode == channel.channelCode }
+        val updated = if (exists) {
+            current.favoriteChannels.filter { it.channelCode != channel.channelCode }
+        } else {
+            listOf(channel) + current.favoriteChannels
+        }
+        val next = current.copy(favoriteChannels = updated)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun addRecentSearch(profileId: String, query: String): ProfileData {
+        val q = query.trim()
+        if (q.isBlank()) return getProfileData(profileId)
+        val current = getProfileData(profileId)
+        val updated = listOf(q) + current.recentSearches.filter { !it.equals(q, ignoreCase = true) }
+        val next = current.copy(recentSearches = updated.take(10))
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun addCustomM3u(profileId: String, name: String, url: String): ProfileData {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http", ignoreCase = true)) return getProfileData(profileId)
+        val cleanName = name.trim().ifBlank { "IPTV Personal" }.take(24)
+        val current = getProfileData(profileId)
+        val src = CustomM3uSource(
+            id = "m3u_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            url = cleanUrl
+        )
+        val next = current.copy(customM3uSources = listOf(src) + current.customM3uSources)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun removeCustomM3u(profileId: String, m3uId: String): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(customM3uSources = current.customM3uSources.filter { it.id != m3uId })
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun setUiSoundsEnabled(profileId: String, enabled: Boolean): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(uiSoundsEnabled = enabled)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun setThemePreset(profileId: String, presetId: String): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(themePresetId = presetId)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun markEpisodeWatched(profileId: String, episodeContentId: String): ProfileData {
+        val current = getProfileData(profileId)
+        if (episodeContentId.isBlank() || current.watchedEpisodes.contains(episodeContentId)) return current
+        val next = current.copy(watchedEpisodes = current.watchedEpisodes + episodeContentId)
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun setSubtitlePrefs(
+        profileId: String,
+        size: String? = null,
+        color: String? = null,
+        audioLang: String? = null
+    ): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(
+            subtitleSize = size ?: current.subtitleSize,
+            subtitleColor = color ?: current.subtitleColor,
+            preferredAudioLang = audioLang ?: current.preferredAudioLang
+        )
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun exportBackup(): String {
+        val jsonText = rootJson.toString(2)
+        val targets = listOfNotNull(
+            try {
+                File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "DEATH-TV-backup.json")
+            } catch (_: Exception) { null },
+            appContext.getExternalFilesDir(null)?.let { File(it, "DEATH-TV-backup.json") },
+            File(appContext.filesDir, "DEATH-TV-backup.json")
+        )
+        for (target in targets) {
+            try {
+                target.parentFile?.mkdirs()
+                target.writeText(jsonText, Charsets.UTF_8)
+                return target.absolutePath
+            } catch (_: Exception) {}
+        }
+        throw Exception("No se pudo guardar el archivo de respaldo")
+    }
+
+    @Synchronized
+    fun importBackup(): String {
+        val candidates = listOfNotNull(
+            try {
+                File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "DEATH-TV-backup.json")
+            } catch (_: Exception) { null },
+            appContext.getExternalFilesDir(null)?.let { File(it, "DEATH-TV-backup.json") },
+            File(appContext.filesDir, "DEATH-TV-backup.json")
+        )
+        val found = candidates.firstOrNull { it.exists() && it.length() > 10L }
+            ?: throw Exception("No se encontró DEATH-TV-backup.json en Descargas")
+        val parsed = JSONObject(found.readText(Charsets.UTF_8))
+        val profiles = parsed.optJSONArray("profiles")
+        if (profiles == null || profiles.length() == 0) {
+            throw Exception("El archivo de respaldo no contiene perfiles válidos")
+        }
+        rootJson = parsed
+        save(rootJson)
+        return "Respaldo restaurado (${profiles.length()} perfiles) desde ${found.name}"
+    }
+
+    private fun profileToJson(p: UserProfile) = JSONObject().apply {
+        put("id", p.id)
+        put("name", p.name)
+        put("colorHex", p.colorHex)
+        put("isKids", p.isKids)
+        put("pin", p.pin)
+        put("avatarStyle", p.avatarStyle)
+    }
+
+    private fun mediaItemToJson(item: MediaItem) = JSONObject().apply {
+        put("contentId", item.contentId)
+        put("title", item.title)
+        put("posterUrl", item.posterUrl)
+        put("backdropUrl", item.backdropUrl)
+        put("isSeries", item.isSeries)
+        put("score", item.score)
+        put("year", item.year)
+        put("quality", item.quality)
+        put("source", item.source)
+    }
+
+    private fun jsonToMediaItem(o: JSONObject): MediaItem? {
+        val id = o.optString("contentId", "")
+        if (id.isBlank()) return null
+        return MediaItem(
+            contentId = id,
+            title = o.optString("title", "Sin título"),
+            posterUrl = o.optString("posterUrl", ""),
+            backdropUrl = o.optString("backdropUrl", ""),
+            isSeries = o.optBoolean("isSeries", false),
+            score = o.optString("score", ""),
+            year = o.optString("year", ""),
+            quality = o.optString("quality", ""),
+            source = o.optString("source", "magis")
+        )
+    }
+}

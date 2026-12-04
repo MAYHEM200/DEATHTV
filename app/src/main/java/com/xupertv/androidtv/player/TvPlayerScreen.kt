@@ -1,0 +1,1223 @@
+package com.xupertv.androidtv.player
+
+import android.content.Context
+import android.media.AudioManager
+import android.net.Uri
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import com.xupertv.androidtv.data.live.EpgAndLiveHelper
+import com.xupertv.androidtv.data.model.LiveChannel
+import com.xupertv.androidtv.data.model.ResolvedStream
+import com.xupertv.androidtv.data.network.XuperHttpClient
+import com.xupertv.androidtv.ui.theme.XuperColors
+import kotlinx.coroutines.delay
+
+private data class SelectableTrack(
+    val label: String,
+    val group: Tracks.Group,
+    val trackIndex: Int,
+    val isSelected: Boolean
+)
+
+@OptIn(UnstableApi::class)
+@Composable
+fun TvPlayerScreen(
+    stream: ResolvedStream,
+    startPositionMs: Long = 0L,
+    liveChannels: List<LiveChannel> = emptyList(),
+    currentChannelCode: String = "",
+    lastLiveChannel: LiveChannel? = null,
+    nextEpisodeTitle: String? = null,
+    subtitleSize: String = "MEDIUM",
+    subtitleColor: String = "WHITE",
+    preferredAudioLang: String = "es",
+    onUpdateSubtitlePrefs: ((size: String?, color: String?, audioLang: String?) -> Unit)? = null,
+    onPlayNextEpisode: (() -> Unit)? = null,
+    onZapChannel: ((LiveChannel) -> Unit)? = null,
+    onSwapLastChannel: (() -> Unit)? = null,
+    onMinimizePip: (() -> Unit)? = null,
+    onBack: (positionMs: Long, durationMs: Long) -> Unit
+) {
+    val context = LocalContext.current
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val currentLiveChannel = remember(liveChannels, currentChannelCode) {
+        liveChannels.firstOrNull { it.channelCode == currentChannelCode }
+    }
+    val currentEpg = remember(currentLiveChannel) {
+        currentLiveChannel?.let { EpgAndLiveHelper.getCurrentEpg(it) }
+    }
+
+    val candidateUrls = remember(stream) {
+        val list = mutableListOf<String>()
+        list.add(stream.url)
+        val flipped = if (stream.url.startsWith("https://")) {
+            stream.url.replaceFirst("https://", "http://")
+        } else if (stream.url.startsWith("http://")) {
+            stream.url.replaceFirst("http://", "https://")
+        } else {
+            ""
+        }
+        if (flipped.isNotBlank()) list.add(flipped)
+        list.addAll(stream.backupUrls)
+        list.distinct()
+    }
+
+    var urlIndex by remember(stream) { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showOverlay by remember { mutableStateOf(true) }
+    var showChannelDrawer by remember { mutableStateOf(false) }
+    var showTracksPanel by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var speedIndex by remember { mutableIntStateOf(1) }
+    var resizeModeIndex by remember { mutableIntStateOf(0) }
+    var qualityBadge by remember(stream) { mutableStateOf(if (stream.isHls) "HLS" else "HD") }
+    var audioTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var textTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var showNextEpPrompt by remember(stream) { mutableStateOf(false) }
+    var nextEpCountdown by remember(stream) { mutableIntStateOf(10) }
+    var nextEpDismissed by remember(stream) { mutableStateOf(false) }
+    var overlayInteractionTick by remember { mutableIntStateOf(0) }
+    var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    val sleepOptions = remember { listOf(0, 15, 30, 60, 90) }
+    var sleepOptionIndex by remember { mutableIntStateOf(0) }
+    var sleepRemainingSec by remember { mutableIntStateOf(0) }
+    var numericBuffer by remember { mutableStateOf("") }
+    var localSubSize by remember(subtitleSize) { mutableStateOf(subtitleSize) }
+    var localSubColor by remember(subtitleColor) { mutableStateOf(subtitleColor) }
+
+    val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    val resizeModes = remember {
+        listOf(
+            "Ajustar" to AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            "Zoom" to AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            "Estirar" to AspectRatioFrameLayout.RESIZE_MODE_FILL
+        )
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    val playButtonFocus = remember { FocusRequester() }
+    val retryButtonFocus = remember { FocusRequester() }
+    val channelDrawerFocus = remember { FocusRequester() }
+    val tracksPanelFocus = remember { FocusRequester() }
+
+    val exoPlayer = remember(stream) {
+        val mediaClient = XuperHttpClient.buildMediaClient(stream.headers)
+        val dataSourceFactory = OkHttpDataSource.Factory(mediaClient)
+            .setDefaultRequestProperties(stream.headers)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+    }
+
+    val exitPlayer = {
+        onBack(
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            exoPlayer.duration.coerceAtLeast(0L)
+        )
+    }
+
+    BackHandler {
+        when {
+            showChannelDrawer -> showChannelDrawer = false
+            showTracksPanel -> showTracksPanel = false
+            else -> exitPlayer()
+        }
+    }
+
+    fun zapRelative(delta: Int) {
+        if (!stream.isLive || liveChannels.size < 2 || onZapChannel == null) return
+        val curIdx = liveChannels.indexOfFirst { it.channelCode == currentChannelCode }.takeIf { it >= 0 } ?: 0
+        val nextIdx = (curIdx + delta + liveChannels.size) % liveChannels.size
+        onZapChannel(liveChannels[nextIdx])
+    }
+
+    fun refreshTracksAndQuality(tracks: Tracks) {
+        val aList = mutableListOf<SelectableTrack>()
+        val tList = mutableListOf<SelectableTrack>()
+        for (group in tracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_AUDIO -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val lbl = listOfNotNull(
+                            fmt.label,
+                            fmt.language?.uppercase()
+                        ).firstOrNull { it.isNotBlank() } ?: "Audio ${aList.size + 1}"
+                        aList.add(SelectableTrack(lbl, group, i, group.isTrackSelected(i)))
+                    }
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (i in 0 until group.length) {
+                        val fmt = group.getTrackFormat(i)
+                        val lbl = listOfNotNull(
+                            fmt.label,
+                            fmt.language?.uppercase()
+                        ).firstOrNull { it.isNotBlank() } ?: "Subtítulo ${tList.size + 1}"
+                        tList.add(SelectableTrack(lbl, group, i, group.isTrackSelected(i)))
+                    }
+                }
+            }
+        }
+        audioTracks = aList
+        textTracks = tList
+
+        val vf = exoPlayer.videoFormat
+        if (vf != null && vf.height > 0) {
+            val res = when {
+                vf.height >= 2000 -> "4K UHD"
+                vf.height >= 1000 -> "1080p"
+                vf.height >= 700 -> "720p"
+                else -> "${vf.height}p"
+            }
+            val codec = if ((vf.codecs ?: "").contains("hev", true) || (vf.codecs ?: "").contains("hvc", true)) " HEVC" else ""
+            qualityBadge = "$res$codec"
+        }
+    }
+
+    fun loadCandidate(index: Int) {
+        val targetUrl = candidateUrls.getOrNull(index) ?: return
+        val subConfigs = stream.subtitles.map { sub ->
+            val mime = if (sub.format.equals("vtt", true) || sub.url.contains(".vtt", true)) {
+                MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setMimeType(mime)
+                .setLanguage(sub.language)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+        }
+        val builder = MediaItem.Builder()
+            .setUri(targetUrl)
+            .setSubtitleConfigurations(subConfigs)
+        if (stream.isHls || targetUrl.contains(".m3u8", ignoreCase = true)) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (!stream.mimeType.isNullOrBlank()) {
+            builder.setMimeType(stream.mimeType)
+        }
+        errorMessage = null
+        isBuffering = true
+        exoPlayer.setMediaItem(builder.build())
+        exoPlayer.prepare()
+        if (!stream.isLive && startPositionMs > 3000L) {
+            exoPlayer.seekTo(startPositionMs)
+        }
+        exoPlayer.playWhenReady = true
+        if (preferredAudioLang.isNotBlank() && preferredAudioLang != "orig") {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setPreferredAudioLanguage(preferredAudioLang)
+                .build()
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    errorMessage = null
+                    refreshTracksAndQuality(exoPlayer.currentTracks)
+                }
+                if (playbackState == Player.STATE_ENDED && !nextEpisodeTitle.isNullOrBlank() && onPlayNextEpisode != null && !nextEpDismissed) {
+                    showNextEpPrompt = true
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                refreshTracksAndQuality(tracks)
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (urlIndex + 1 < candidateUrls.size) {
+                    urlIndex += 1
+                    loadCandidate(urlIndex)
+                } else {
+                    isBuffering = false
+                    errorMessage = "Error de reproducción: ${error.errorCodeName}"
+                    showOverlay = true
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        loadCandidate(0)
+
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Pause immediately when leaving the app (Home / app switch), resume when returning
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var wasPlayingBeforeBackground by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                        wasPlayingBeforeBackground = true
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (wasPlayingBeforeBackground) {
+                        wasPlayingBeforeBackground = false
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        while (true) {
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (!stream.isLive && durationMs > 30_000L && !nextEpisodeTitle.isNullOrBlank() && !nextEpDismissed) {
+                val remaining = durationMs - positionMs
+                if (remaining in 1..15_000L) {
+                    showNextEpPrompt = true
+                }
+            }
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(showNextEpPrompt) {
+        if (showNextEpPrompt && onPlayNextEpisode != null) {
+            nextEpCountdown = 10
+            while (nextEpCountdown > 0 && showNextEpPrompt) {
+                delay(1000L)
+                nextEpCountdown -= 1
+            }
+            if (showNextEpPrompt && nextEpCountdown == 0) {
+                onPlayNextEpisode()
+            }
+        }
+    }
+
+    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, overlayInteractionTick) {
+        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel) {
+            delay(5500L)
+            showOverlay = false
+        }
+    }
+
+    LaunchedEffect(seekFeedbackText) {
+        if (seekFeedbackText != null) {
+            delay(1100L)
+            seekFeedbackText = null
+        }
+    }
+
+    // Sleep Timer countdown -> auto pause & exit
+    LaunchedEffect(sleepRemainingSec) {
+        if (sleepRemainingSec > 0) {
+            delay(1000L)
+            val next = sleepRemainingSec - 1
+            sleepRemainingSec = next
+            if (next == 0) {
+                exoPlayer.pause()
+                exitPlayer()
+            }
+        }
+    }
+
+    // Numeric zapping buffer (press 0-9 on TV remote to jump directly to channel number)
+    LaunchedEffect(numericBuffer) {
+        if (numericBuffer.isNotBlank() && stream.isLive && liveChannels.isNotEmpty()) {
+            delay(1400L)
+            val num = numericBuffer.toIntOrNull()
+            numericBuffer = ""
+            if (num != null) {
+                val match = liveChannels.firstOrNull { it.channelNumber == num }
+                if (match != null) {
+                    onZapChannel?.invoke(match)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(showOverlay, showChannelDrawer, showTracksPanel, errorMessage) {
+        delay(60L)
+        try {
+            when {
+                errorMessage != null -> retryButtonFocus.requestFocus()
+                showChannelDrawer -> channelDrawerFocus.requestFocus()
+                showTracksPanel -> tracksPanelFocus.requestFocus()
+                showOverlay -> playButtonFocus.requestFocus()
+                else -> focusRequester.requestFocus()
+            }
+        } catch (_: Exception) {}
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (errorMessage != null || showChannelDrawer || showTracksPanel || showNextEpPrompt) {
+                    return@onPreviewKeyEvent false
+                }
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val code = keyEvent.nativeKeyEvent.keyCode
+
+                if (controlsLocked) {
+                    return@onPreviewKeyEvent code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER
+                }
+
+                // Direct numeric zapping on Live TV (keys 0..9)
+                if (stream.isLive && code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
+                    val digit = (code - KeyEvent.KEYCODE_0).toString()
+                    numericBuffer = (numericBuffer + digit).take(4)
+                    return@onPreviewKeyEvent true
+                }
+
+                // When controls HUD is open: let D-pad Left/Right/Center navigate & click all controls!
+                if (showOverlay) {
+                    overlayInteractionTick++
+                    return@onPreviewKeyEvent when (code) {
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (!stream.isLive) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                                seekFeedbackText = "+10s"
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (!stream.isLive) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                seekFeedbackText = "-10s"
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            showOverlay = false
+                            true
+                        }
+                        KeyEvent.KEYCODE_CHANNEL_UP -> {
+                            if (stream.isLive && liveChannels.size > 1) zapRelative(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                            if (stream.isLive && liveChannels.size > 1) zapRelative(1)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                // When fullscreen (HUD hidden): quick shortcuts + open HUD with Center/Up/Down
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        showOverlay = true
+                        overlayInteractionTick++
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (!stream.isLive) {
+                            exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                            seekFeedbackText = "+10s"
+                        } else if (liveChannels.isNotEmpty()) {
+                            showChannelDrawer = true
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (!stream.isLive) {
+                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            seekFeedbackText = "-10s"
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_CHANNEL_UP -> {
+                        if (stream.isLive && liveChannels.size > 1) {
+                            zapRelative(-1)
+                        } else {
+                            showOverlay = true
+                            overlayInteractionTick++
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                        if (stream.isLive && liveChannels.size > 1) {
+                            zapRelative(1)
+                        } else {
+                            showOverlay = true
+                            overlayInteractionTick++
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    keepScreenOn = true
+                    resizeMode = resizeModes[resizeModeIndex].second
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+            },
+            update = { view ->
+                view.resizeMode = resizeModes[resizeModeIndex].second
+                view.subtitleView?.let { sv ->
+                    val fg = if (localSubColor == "YELLOW") android.graphics.Color.parseColor("#FFE047") else android.graphics.Color.WHITE
+                    sv.setStyle(
+                        CaptionStyleCompat(
+                            fg,
+                            android.graphics.Color.parseColor("#88000000"),
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            android.graphics.Color.BLACK,
+                            null
+                        )
+                    )
+                    val fraction = when (localSubSize) {
+                        "SMALL" -> 0.042f
+                        "LARGE" -> 0.078f
+                        else -> 0.056f
+                    }
+                    sv.setFractionalTextSize(fraction)
+                }
+            }
+        )
+
+        if (isBuffering) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                color = XuperColors.GoldPrimary
+            )
+        }
+
+        if (seekFeedbackText != null && !showOverlay) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Color(0xCC0D0D12), RoundedCornerShape(14.dp))
+                    .border(1.5.dp, XuperColors.GoldPrimary, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = seekFeedbackText.orEmpty(),
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        if (errorMessage != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(XuperColors.SurfaceCard, RoundedCornerShape(16.dp))
+                    .border(1.dp, XuperColors.GoldPrimary, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(errorMessage.orEmpty(), color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PlayerHudChip(
+                        label = "Reintentar",
+                        modifier = Modifier.focusRequester(retryButtonFocus),
+                        primary = true
+                    ) {
+                        urlIndex = 0
+                        loadCandidate(0)
+                    }
+                    PlayerHudChip(label = "Volver") {
+                        exitPlayer()
+                    }
+                }
+            }
+        }
+
+        // Numeric Channel Zapping OSD (e.g. CH 105)
+        if (numericBuffer.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 74.dp, end = 36.dp)
+                    .background(Color(0xEE0D0D14), RoundedCornerShape(14.dp))
+                    .border(2.dp, XuperColors.GoldPrimary, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Text("CH $numericBuffer", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+            }
+        }
+
+        // Control Lock Floating Unlock Button
+        if (controlsLocked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(28.dp)
+            ) {
+                PlayerHudChip("Desbloquear", Icons.Default.LockOpen, primary = true) {
+                    controlsLocked = false
+                    showOverlay = true
+                    overlayInteractionTick++
+                }
+            }
+        }
+
+        // Skip Intro Floating Pill (+85s) for VOD series/anime during first 5 minutes
+        if (!controlsLocked && !stream.isLive && !showNextEpPrompt && positionMs in 5_000L..300_000L) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = if (showOverlay) 128.dp else 36.dp)
+            ) {
+                PlayerHudChip("Saltar Intro +85s", Icons.Default.SkipNext, primary = true) {
+                    exoPlayer.seekTo((exoPlayer.currentPosition + 85_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                    seekFeedbackText = "+85s Intro"
+                    overlayInteractionTick++
+                }
+            }
+        }
+
+        // Top HUD with quality, sleep timer & server badges
+        AnimatedVisibility(
+            visible = showOverlay && !controlsLocked && errorMessage == null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 2 }),
+            modifier = Modifier.align(Alignment.TopStart)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
+                    .padding(horizontal = 36.dp, vertical = 22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (stream.isLive) {
+                    Box(
+                        modifier = Modifier
+                            .background(XuperColors.LiveRed, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("EN VIVO", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(
+                    text = stream.title,
+                    color = XuperColors.TextPrimary,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .background(XuperColors.GoldBadgeBg, RoundedCornerShape(6.dp))
+                        .border(1.dp, XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(qualityBadge, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                if (sleepRemainingSec > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xAA1E1B4B), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0xFF818CF8), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        val mins = (sleepRemainingSec + 59) / 60
+                        Text("⏱ ${mins}m", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (candidateUrls.size > 1) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0x8817171D), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("SRV ${urlIndex + 1}/${candidateUrls.size}", color = XuperColors.TextWarm, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        // Bottom HUD with pro controls
+        AnimatedVisibility(
+            visible = showOverlay && !controlsLocked && errorMessage == null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier.align(Alignment.BottomStart)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000))))
+                    .padding(horizontal = 36.dp, vertical = 20.dp)
+            ) {
+                if (stream.isLive && currentEpg != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "AHORA: ${currentEpg.nowTitle} (${currentEpg.timeRange})",
+                            color = XuperColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "SIGUIENTE: ${currentEpg.nextTitle}",
+                            color = XuperColors.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { currentEpg.progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = XuperColors.LiveRed,
+                        trackColor = Color(0x33FFFFFF)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                } else if (!stream.isLive && durationMs > 0L) {
+                    val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = XuperColors.GoldPrimary,
+                        trackColor = Color(0x44FFFFFF)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(formatTime(positionMs), color = XuperColors.TextPrimary, fontSize = 14.sp)
+                        Text(formatTime(durationMs), color = XuperColors.TextWarm, fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                LazyRow(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp, horizontal = 2.dp)
+                ) {
+                    item(key = "ctrl_play") {
+                        PlayerHudChip(
+                            label = if (isPlaying) "Pausa" else "Play",
+                            icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            modifier = Modifier.focusRequester(playButtonFocus),
+                            primary = true
+                        ) {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            overlayInteractionTick++
+                        }
+                    }
+                    if (!stream.isLive) {
+                        item(key = "ctrl_rew") {
+                            PlayerHudChip("-10s", Icons.Default.Replay10) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                overlayInteractionTick++
+                            }
+                        }
+                        item(key = "ctrl_ff") {
+                            PlayerHudChip("+10s", Icons.Default.Forward10) {
+                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                                overlayInteractionTick++
+                            }
+                        }
+                        item(key = "ctrl_speed") {
+                            PlayerHudChip("${speeds[speedIndex]}x") {
+                                speedIndex = (speedIndex + 1) % speeds.size
+                                exoPlayer.setPlaybackSpeed(speeds[speedIndex])
+                                overlayInteractionTick++
+                            }
+                        }
+                    } else if (liveChannels.isNotEmpty()) {
+                        item(key = "ctrl_channels") {
+                            PlayerHudChip("Canales", Icons.Default.List) {
+                                showChannelDrawer = !showChannelDrawer
+                                showTracksPanel = false
+                                overlayInteractionTick++
+                            }
+                        }
+                        if (lastLiveChannel != null && onSwapLastChannel != null) {
+                            item(key = "ctrl_last") {
+                                PlayerHudChip("Último: ${lastLiveChannel.name.take(10)}", Icons.Default.SwapHoriz) {
+                                    onSwapLastChannel()
+                                }
+                            }
+                        }
+                        if (onMinimizePip != null) {
+                            item(key = "ctrl_pip") {
+                                PlayerHudChip("PiP", Icons.Default.AspectRatio) {
+                                    onMinimizePip()
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "ctrl_resize") {
+                        PlayerHudChip(resizeModes[resizeModeIndex].first, Icons.Default.AspectRatio) {
+                            resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size
+                            overlayInteractionTick++
+                        }
+                    }
+
+                    if (audioTracks.isNotEmpty() || textTracks.isNotEmpty()) {
+                        item(key = "ctrl_tracks") {
+                            PlayerHudChip("Audio / CC", Icons.Default.ClosedCaption) {
+                                showTracksPanel = !showTracksPanel
+                                showChannelDrawer = false
+                                overlayInteractionTick++
+                            }
+                        }
+                    }
+
+                    if (candidateUrls.size > 1) {
+                        item(key = "ctrl_server") {
+                            PlayerHudChip("SRV ${urlIndex + 1}/${candidateUrls.size}", Icons.Default.SwapHoriz) {
+                                urlIndex = (urlIndex + 1) % candidateUrls.size
+                                loadCandidate(urlIndex)
+                                overlayInteractionTick++
+                            }
+                        }
+                    }
+
+                    item(key = "ctrl_sleep") {
+                        val minsLabel = if (sleepRemainingSec > 0) "${(sleepRemainingSec + 59) / 60}m" else "Apagado"
+                        PlayerHudChip(minsLabel, Icons.Default.Timer) {
+                            sleepOptionIndex = (sleepOptionIndex + 1) % sleepOptions.size
+                            sleepRemainingSec = sleepOptions[sleepOptionIndex] * 60
+                            overlayInteractionTick++
+                        }
+                    }
+
+                    item(key = "ctrl_vol") {
+                        PlayerHudChip("Vol +", Icons.Default.VolumeUp) {
+                            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                            overlayInteractionTick++
+                        }
+                    }
+
+                    item(key = "ctrl_lock") {
+                        PlayerHudChip("Bloquear", Icons.Default.Lock) {
+                            controlsLocked = true
+                            showOverlay = false
+                        }
+                    }
+
+                    if (!stream.isLive && onPlayNextEpisode != null) {
+                        item(key = "ctrl_next") {
+                            PlayerHudChip("Siguiente", Icons.Default.SkipNext) {
+                                onPlayNextEpisode()
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (stream.isLive) "◄/►: Controles • 0-9: Ir a canal • ▲/▼: Zapping • Atrás: Salir" else "◄/►: Controles • OK: Elegir • ▲: Ocultar barra • Atrás: Salir",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // Auto-Next Episode Countdown Card
+        AnimatedVisibility(
+            visible = showNextEpPrompt && !nextEpisodeTitle.isNullOrBlank() && onPlayNextEpisode != null,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 36.dp, bottom = 104.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = XuperColors.SurfaceCard,
+                border = BorderStroke(1.5.dp, XuperColors.GoldPrimary)
+            ) {
+                Column(modifier = Modifier.padding(18.dp).width(300.dp)) {
+                    Text(
+                        text = "SIGUIENTE EPISODIO EN ${nextEpCountdown}s",
+                        color = XuperColors.GoldHighlight,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.5.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = nextEpisodeTitle.orEmpty(),
+                        color = XuperColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { onPlayNextEpisode?.invoke() },
+                            colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                        ) {
+                            Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ver ahora", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                showNextEpPrompt = false
+                                nextEpDismissed = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                        ) {
+                            Text("Cancelar", color = XuperColors.TextPrimary)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Slide-in Mini Channel Guide Drawer for Live TV
+        AnimatedVisibility(
+            visible = showChannelDrawer && liveChannels.isNotEmpty(),
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xEE0B0B0E))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(20.dp)
+            ) {
+                Text("Guía rápida de canales", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(liveChannels, key = { "${it.channelCode}_${it.channelNumber}" }) { ch ->
+                        val isCurrent = ch.channelCode == currentChannelCode
+                        val isFirst = liveChannels.firstOrNull()?.channelCode == ch.channelCode
+                        val chInteraction = remember { MutableInteractionSource() }
+                        val chFocused by chInteraction.collectIsFocusedAsState()
+                        Surface(
+                            onClick = {
+                                showChannelDrawer = false
+                                onZapChannel?.invoke(ch)
+                            },
+                            interactionSource = chInteraction,
+                            modifier = if (isFirst) Modifier.focusRequester(channelDrawerFocus) else Modifier,
+                            shape = RoundedCornerShape(10.dp),
+                            color = when {
+                                chFocused -> XuperColors.GoldPrimary
+                                isCurrent -> XuperColors.GoldBadgeBg
+                                else -> XuperColors.SurfaceCard
+                            },
+                            border = BorderStroke(
+                                width = if (chFocused) 2.dp else 1.dp,
+                                color = if (chFocused) Color.White else if (isCurrent) XuperColors.GoldPrimary else XuperColors.BorderSubtle
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${ch.channelNumber}. ${ch.name}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Audio / Subtitles Track Selector Panel
+        AnimatedVisibility(
+            visible = showTracksPanel,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(320.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xEE0B0B0E))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Audio y Subtítulos", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (audioTracks.isNotEmpty()) {
+                    Text("Pistas de Audio", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    audioTracks.forEachIndexed { idx, t ->
+                        PlayerHudChip(
+                            label = if (t.isSelected) "✓ ${t.label}" else t.label,
+                            modifier = if (idx == 0) Modifier.focusRequester(tracksPanelFocus) else Modifier
+                        ) {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
+                                .build()
+                            showTracksPanel = false
+                        }
+                    }
+                }
+                if (textTracks.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Subtítulos (CC)", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    PlayerHudChip(
+                        label = "Desactivar subtítulos",
+                        modifier = if (audioTracks.isEmpty()) Modifier.focusRequester(tracksPanelFocus) else Modifier
+                    ) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        showTracksPanel = false
+                    }
+                    textTracks.forEach { t ->
+                        PlayerHudChip(if (t.isSelected) "✓ ${t.label}" else t.label) {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
+                                .build()
+                            showTracksPanel = false
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Estilo de Subtítulos", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("SMALL" to "Pequeño", "MEDIUM" to "Medio", "LARGE" to "Grande").forEach { (id, lbl) ->
+                        PlayerHudChip(if (localSubSize == id) "✓ $lbl" else lbl) {
+                            localSubSize = id
+                            onUpdateSubtitlePrefs?.invoke(id, null, null)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PlayerHudChip(if (localSubColor == "WHITE") "✓ Blanco" else "Blanco") {
+                        localSubColor = "WHITE"
+                        onUpdateSubtitlePrefs?.invoke(null, "WHITE", null)
+                    }
+                    PlayerHudChip(if (localSubColor == "YELLOW") "✓ Amarillo Cine" else "Amarillo Cine") {
+                        localSubColor = "YELLOW"
+                        onUpdateSubtitlePrefs?.invoke(null, "YELLOW", null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerHudChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    Button(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = modifier.scale(if (focused) 1.07f else 1f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            width = if (focused) 2.dp else 1.dp,
+            color = if (focused) Color.White else if (primary) XuperColors.GoldPrimary else XuperColors.BorderSubtle
+        ),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = when {
+                focused -> XuperColors.GoldPrimary
+                primary -> XuperColors.GoldBadgeBg
+                else -> XuperColors.SurfaceCard
+            }
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (focused) Color.White else XuperColors.GoldHighlight
+            )
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = if (focused || primary) FontWeight.Bold else FontWeight.SemiBold
+        )
+    }
+}
+
+private fun formatTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}

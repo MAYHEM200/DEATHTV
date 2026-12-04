@@ -1,0 +1,2687 @@
+package com.xupertv.androidtv.ui.screens
+
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import com.xupertv.androidtv.R
+import com.xupertv.androidtv.data.model.CatalogSection
+import com.xupertv.androidtv.data.model.EpisodeItem
+import com.xupertv.androidtv.data.model.LiveCategory
+import com.xupertv.androidtv.data.model.LiveChannel
+import com.xupertv.androidtv.data.model.MediaDetail
+import com.xupertv.androidtv.data.model.MediaItem
+import com.xupertv.androidtv.data.profile.ProfileData
+import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.data.profile.WatchHistoryEntry
+import com.xupertv.androidtv.player.TvPlayerScreen
+import com.xupertv.androidtv.ui.sound.TvSoundFx
+import com.xupertv.androidtv.data.live.EpgAndLiveHelper
+import com.xupertv.androidtv.data.model.SeasonItem
+import com.xupertv.androidtv.tv.AndroidTvIntegration
+import com.xupertv.androidtv.ui.theme.AppThemePreset
+import com.xupertv.androidtv.ui.theme.XuperColors
+import com.xupertv.androidtv.ui.viewmodel.CatalogSort
+import com.xupertv.androidtv.ui.viewmodel.NavTab
+import com.xupertv.androidtv.ui.viewmodel.SearchFilter
+import com.xupertv.androidtv.ui.viewmodel.XuperUiState
+import com.xupertv.androidtv.ui.viewmodel.XuperViewModel
+import com.xupertv.androidtv.ui.viewmodel.YearFilter
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+private fun Modifier.onTvSelectKey(onSelect: () -> Unit): Modifier =
+    onPreviewKeyEvent { ev ->
+        if (ev.type == KeyEventType.KeyDown) {
+            when (ev.nativeKeyEvent.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    onSelect()
+                    true
+                }
+                else -> false
+            }
+        } else {
+            false
+        }
+    }
+
+@Composable
+fun XuperTvApp(
+    initialSearchQuery: String? = null,
+    vm: XuperViewModel = viewModel()
+) {
+    val state by vm.uiState.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var showSplash by remember { mutableStateOf(initialSearchQuery.isNullOrBlank()) }
+
+    LaunchedEffect(initialSearchQuery) {
+        if (!initialSearchQuery.isNullOrBlank()) {
+            showSplash = false
+            vm.handleExternalSearchQuery(initialSearchQuery)
+        }
+    }
+
+    Crossfade(
+        targetState = showSplash,
+        animationSpec = tween(durationMillis = 360),
+        label = "splashToApp"
+    ) { splashVisible ->
+        if (splashVisible) {
+            XuperSplashScreen(onFinished = { showSplash = false })
+        } else if (state.activeProfile == null) {
+            ProfilePickerScreen(
+                profiles = state.profiles,
+                onSelectProfile = { vm.selectProfile(it) },
+                onCreateProfile = { name, color, isKids, pin, style -> vm.createProfile(name, color, isKids, pin, style) },
+                onEditProfile = { id, name, color, isKids, pin, style -> vm.editProfile(id, name, color, isKids, pin, style) },
+                onDeleteProfile = { id -> vm.deleteProfile(id) }
+            )
+        } else {
+            val screenKey = when {
+                state.activePlayback != null -> "player_${state.activePlayback?.stream?.url}"
+                state.activeDetail != null -> "detail_${state.activeDetail?.contentId}"
+                else -> "main_${state.activeProfile?.id}"
+            }
+
+            AnimatedContent(
+                targetState = screenKey,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                },
+                label = "screenTransition"
+            ) { target ->
+                when {
+                    target.startsWith("player_") && state.activePlayback != null -> {
+                        val playback = state.activePlayback!!
+                        TvPlayerScreen(
+                            stream = playback.stream,
+                            startPositionMs = playback.startPositionMs,
+                            liveChannels = state.liveChannels,
+                            currentChannelCode = playback.currentChannelCode,
+                            lastLiveChannel = state.lastLiveChannel,
+                            nextEpisodeTitle = playback.nextEpisode?.let { "E${it.number}: ${it.title}" },
+                            subtitleSize = state.profileData.subtitleSize,
+                            subtitleColor = state.profileData.subtitleColor,
+                            preferredAudioLang = state.profileData.preferredAudioLang,
+                            onUpdateSubtitlePrefs = { sz, col, lang -> vm.updateSubtitlePrefs(sz, col, lang) },
+                            onPlayNextEpisode = if (playback.nextEpisode != null && playback.sourceDetail != null) {
+                                { vm.playEpisode(playback.sourceDetail, playback.nextEpisode) }
+                            } else null,
+                            onZapChannel = { ch -> vm.playLiveChannel(ch) },
+                            onSwapLastChannel = if (state.lastLiveChannel != null) { { vm.swapToLastLiveChannel() } } else null,
+                            onMinimizePip = if (playback.stream.isLive) { { vm.minimizeLiveToPip() } } else null,
+                            onBack = { pos, dur -> vm.closePlayer(pos, dur) }
+                        )
+                    }
+                    target.startsWith("detail_") && state.activeDetail != null -> {
+                        val detail = state.activeDetail!!
+                        val resumeMs = vm.getResumePositionMs(detail.contentId)
+                        val relatedItems = remember(state.sections, detail.contentId) {
+                            state.sections.flatMap { it.items }
+                                .filter { it.contentId != detail.contentId }
+                                .distinctBy { it.contentId }
+                                .take(10)
+                        }
+                        DetailScreen(
+                            detail = detail,
+                            relatedItems = relatedItems,
+                            isFavorite = vm.isFavorite(detail.contentId),
+                            resumePositionMs = resumeMs,
+                            selectedSeasonNumber = state.selectedSeasonNumber,
+                            watchedEpisodes = state.profileData.watchedEpisodes,
+                            isDetailLoading = state.isDetailLoading,
+                            resolving = state.resolvingStream,
+                            error = state.error,
+                            onBack = { vm.closeDetail() },
+                            onToggleFavorite = { vm.toggleFavorite(detail) },
+                            onPlayMovie = { vm.playMovie(detail, resumeFromHistory = true) },
+                            onPlayEpisode = { ep -> vm.playEpisode(detail, ep) },
+                            onSelectSeason = { season -> vm.loadSeason(detail, season) },
+                            onWatchTrailer = { AndroidTvIntegration.openTrailer(context, detail.title, detail.year) },
+                            onSelectRelated = { item -> vm.openDetail(item) }
+                        )
+                    }
+                    else -> {
+                        MainShell(
+                            state = state,
+                            onSwitchProfile = { vm.switchProfile() },
+                            onSelectTab = { vm.selectTab(it) },
+                            onSetSort = { vm.setCatalogSort(it) },
+                            onSetYearFilter = { vm.setYearFilter(it) },
+                            onRetryCatalog = { vm.loadCatalog(state.selectedTab.rootKey, forceRefresh = true) },
+                            onItemFocused = { vm.onItemFocused(it) },
+                            onOpenDetail = { vm.openDetail(it) },
+                            onSelectLiveCategory = { vm.selectLiveCategory(it) },
+                            onLiveFilterChange = { vm.updateLiveFilterQuery(it) },
+                            onPlayLiveChannel = { vm.playLiveChannel(it) },
+                            onToggleFavoriteChannel = { vm.toggleFavoriteChannel(it) },
+                            onCheckLiveSignals = { vm.checkLiveSignals() },
+                            onToggleHideDeadChannels = { vm.toggleHideDeadChannels() },
+                            onAddChannelReminder = { ch -> vm.addChannelReminder(ch, 5) },
+                            onDismissReminder = { vm.dismissReminderBanner() },
+                            onQueryChange = { vm.updateSearchQuery(it) },
+                            onSetSearchFilter = { vm.setSearchFilter(it) },
+                            onSearch = { q -> vm.performSearch(q) },
+                            onSelectTheme = { vm.setThemePreset(it) },
+                            onSurpriseMe = { vm.surpriseMe() },
+                            onExpandPip = { vm.expandPipToFullScreen() },
+                            onClosePip = { vm.closePip() },
+                            onToggleUiSounds = { vm.toggleUiSounds() },
+                            onUpdateSubtitlePrefs = { sz, col, lang -> vm.updateSubtitlePrefs(sz, col, lang) },
+                            onExportBackup = { vm.exportProfilesBackup() },
+                            onImportBackup = { vm.importProfilesBackup() },
+                            onCheckUpdates = { vm.checkForUpdates(silent = false) },
+                            onInstallUpdate = { vm.installOtaUpdate() },
+                            onDismissOtaBanner = { vm.dismissOtaBanner() },
+                            onSavePin = { vm.updateCurrentProfilePin(it) },
+                            onAddM3u = { name, url -> vm.addCustomM3u(name, url) },
+                            onRemoveM3u = { vm.removeCustomM3u(it) },
+                            onRunDiagnostics = { vm.runDiagnostics() },
+                            onClearHistory = { vm.clearCurrentHistory() },
+                            onClearCache = { vm.clearCatalogCache() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainShell(
+    state: XuperUiState,
+    onSwitchProfile: () -> Unit,
+    onSelectTab: (NavTab) -> Unit,
+    onSetSort: (CatalogSort) -> Unit,
+    onSetYearFilter: (YearFilter) -> Unit,
+    onRetryCatalog: () -> Unit,
+    onItemFocused: (MediaItem) -> Unit,
+    onOpenDetail: (MediaItem) -> Unit,
+    onSelectLiveCategory: (String) -> Unit,
+    onLiveFilterChange: (String) -> Unit,
+    onPlayLiveChannel: (LiveChannel) -> Unit,
+    onToggleFavoriteChannel: (LiveChannel) -> Unit,
+    onCheckLiveSignals: () -> Unit,
+    onToggleHideDeadChannels: () -> Unit,
+    onAddChannelReminder: (LiveChannel) -> Unit,
+    onDismissReminder: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSetSearchFilter: (SearchFilter) -> Unit,
+    onSearch: (String?) -> Unit,
+    onSelectTheme: (AppThemePreset) -> Unit,
+    onSurpriseMe: () -> Unit,
+    onExpandPip: () -> Unit,
+    onClosePip: () -> Unit,
+    onToggleUiSounds: () -> Unit,
+    onUpdateSubtitlePrefs: (String?, String?, String?) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onDismissOtaBanner: () -> Unit,
+    onSavePin: (String) -> Unit,
+    onAddM3u: (String, String) -> Unit,
+    onRemoveM3u: (String) -> Unit,
+    onRunDiagnostics: () -> Unit,
+    onClearHistory: () -> Unit,
+    onClearCache: () -> Unit
+) {
+    val contentFocusRequester = remember { FocusRequester() }
+    var railExpanded by remember { mutableStateOf(true) }
+    var lastActivityMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var showScreensaver by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lastActivityMs, state.activePlayback) {
+        if (state.activePlayback == null) {
+            delay(90_000L)
+            if (System.currentTimeMillis() - lastActivityMs >= 89_000L) {
+                showScreensaver = true
+            }
+        }
+    }
+
+    val focusManager = LocalFocusManager.current
+    val moveFocusToContent: () -> Unit = {
+        val moved = try {
+            contentFocusRequester.requestFocus()
+            true
+        } catch (_: Exception) {
+            false
+        }
+        // Fallback: if the target poster isn't composed yet, use native D-pad traversal to the right
+        if (!moved) {
+            focusManager.moveFocus(FocusDirection.Right)
+        }
+    }
+
+    // Dynamic Ambient Glow tint derived smoothly from focused media title
+    val ambientPalette = remember {
+        listOf(
+            Color(0xFF22070B), // Crimson cinema
+            Color(0xFF1A0B24), // Deep violet
+            Color(0xFF0A1926), // Midnight blue
+            Color(0xFF211207), // Warm amber dark
+            Color(0xFF091E19)  // Deep emerald
+        )
+    }
+    val targetGlow = remember(state.focusedMediaItem?.contentId) {
+        val hash = abs((state.focusedMediaItem?.contentId ?: "death").hashCode())
+        ambientPalette[hash % ambientPalette.size]
+    }
+    val animatedGlow by animateColorAsState(
+        targetValue = targetGlow,
+        animationSpec = tween(650),
+        label = "ambientGlow"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(XuperColors.BgCanvas)
+            .onPreviewKeyEvent {
+                lastActivityMs = System.currentTimeMillis()
+                if (showScreensaver) {
+                    showScreensaver = false
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 72.dp)
+                    .focusGroup()
+                    .onFocusChanged { if (it.hasFocus) railExpanded = false }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(animatedGlow, XuperColors.BgCanvas, XuperColors.BgBlack)
+                        )
+                    )
+                    .padding(top = 18.dp, start = 20.dp, end = 24.dp, bottom = 14.dp)
+            ) {
+                when (state.selectedTab) {
+                    NavTab.LIVE -> LiveTvContent(
+                        categories = state.liveCategories,
+                        selectedCategoryId = state.selectedLiveCategoryId,
+                        channels = state.liveChannels,
+                        favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
+                        deadChannelCodes = state.deadChannelCodes,
+                        hideDeadChannels = state.hideDeadChannels,
+                        isCheckingSignals = state.isCheckingSignals,
+                        filterQuery = state.liveFilterQuery,
+                        isLoading = state.isLoading,
+                        error = state.error,
+                        firstFocusRequester = contentFocusRequester,
+                        onSelectCategory = onSelectLiveCategory,
+                        onFilterChange = onLiveFilterChange,
+                        onSelectChannel = onPlayLiveChannel,
+                        onToggleFavoriteChannel = onToggleFavoriteChannel,
+                        onCheckSignals = onCheckLiveSignals,
+                        onToggleHideDead = onToggleHideDeadChannels,
+                        onAddReminder = onAddChannelReminder
+                    )
+
+                    NavTab.MY_LIST -> MyListContent(
+                        profileName = state.activeProfile?.name ?: "Perfil",
+                        profileData = state.profileData,
+                        firstFocusRequester = contentFocusRequester,
+                        onOpenItem = onOpenDetail,
+                        onPlayChannel = onPlayLiveChannel
+                    )
+
+                    NavTab.SEARCH -> SearchContent(
+                        query = state.searchQuery,
+                        recentSearches = state.profileData.recentSearches,
+                        results = state.searchResults,
+                        liveResults = state.searchLiveResults,
+                        searchFilter = state.searchFilter,
+                        favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
+                        isLoading = state.isLoading,
+                        error = state.error,
+                        firstFocusRequester = contentFocusRequester,
+                        onQueryChange = onQueryChange,
+                        onSetFilter = onSetSearchFilter,
+                        onSearch = { onSearch(null) },
+                        onPickRecent = { onSearch(it) },
+                        onSelectItem = onOpenDetail,
+                        onSelectLiveChannel = onPlayLiveChannel,
+                        onToggleFavoriteChannel = onToggleFavoriteChannel
+                    )
+
+                    NavTab.SETTINGS -> SettingsScreen(
+                        activeProfile = state.activeProfile,
+                        profileData = state.profileData,
+                        diagnostics = state.diagnostics,
+                        isRunningDiagnostics = state.isRunningDiagnostics,
+                        statusMessage = state.settingsStatus,
+                        otaDownloadUrl = state.otaDownloadUrl,
+                        isCheckingOta = state.isCheckingOta,
+                        firstFocusRequester = contentFocusRequester,
+                        onSelectTheme = onSelectTheme,
+                        onToggleUiSounds = onToggleUiSounds,
+                        onUpdateSubtitlePrefs = onUpdateSubtitlePrefs,
+                        onExportBackup = onExportBackup,
+                        onImportBackup = onImportBackup,
+                        onCheckUpdates = onCheckUpdates,
+                        onInstallUpdate = onInstallUpdate,
+                        onSavePin = onSavePin,
+                        onAddM3u = onAddM3u,
+                        onRemoveM3u = onRemoveM3u,
+                        onRunDiagnostics = onRunDiagnostics,
+                        onClearHistory = onClearHistory,
+                        onClearCache = onClearCache
+                    )
+
+                    else -> CatalogContent(
+                        title = state.selectedTab.label,
+                        sections = state.sections,
+                        history = state.profileData.history,
+                        focusedItem = state.focusedMediaItem,
+                        catalogSort = state.catalogSort,
+                        yearFilter = state.yearFilter,
+                        isLoading = state.isLoading,
+                        error = state.error,
+                        firstFocusRequester = contentFocusRequester,
+                        onSetSort = onSetSort,
+                        onSetYearFilter = onSetYearFilter,
+                        onSurpriseMe = onSurpriseMe,
+                        onRetry = onRetryCatalog,
+                        onItemFocused = onItemFocused,
+                        onSelectItem = onOpenDetail
+                    )
+                }
+
+                // Automatic OTA Update Banner when a newer GitHub Release exists on MAYHEM200/DEATHTV
+                if (!state.otaDownloadUrl.isNullOrBlank() && !state.otaBannerDismissed && state.triggeredReminder == null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xF212121A),
+                        border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column {
+                                Text(
+                                    text = "🚀 Nueva versión DEATH TV v${state.otaLatestVersion.orEmpty()} disponible",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val pct = state.otaDownloadProgress
+                                if (pct != null) {
+                                    Text("Descargando actualización: $pct%", color = XuperColors.GoldHighlight, fontSize = 12.sp)
+                                } else if (state.otaReleaseNotes.isNotBlank()) {
+                                    Text(state.otaReleaseNotes, color = XuperColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Button(
+                                onClick = onInstallUpdate,
+                                enabled = !state.isCheckingOta,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (state.otaDownloadProgress != null) "${state.otaDownloadProgress}%" else "Actualizar ahora",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Button(
+                                onClick = onDismissOtaBanner,
+                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("Más tarde", color = Color.White, fontSize = 12.sp) }
+                        }
+                    }
+                }
+
+                // Triggered Live Channel Reminder Banner
+                val rem = state.triggeredReminder
+                if (rem != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xEE14141C),
+                        border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("🔔 ¡Empieza en ${rem.channel.name}!", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Button(
+                                onClick = { onPlayLiveChannel(rem.channel) },
+                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("Ir al canal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            Button(
+                                onClick = onDismissReminder,
+                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text("Cerrar", color = Color.White, fontSize = 12.sp) }
+                        }
+                    }
+                }
+
+                // Colombia Clock (America/Bogota) at Top-Right
+                LiveColombiaClock(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 4.dp)
+                )
+
+                // Floating Live TV PiP Player at Bottom-Right
+                val pip = state.pipPlayback
+                if (pip != null) {
+                    FloatingPipLivePlayer(
+                        stream = pip.stream,
+                        onExpand = onExpandPip,
+                        onClose = onClosePip,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 12.dp, end = 8.dp)
+                    )
+                }
+
+                if (state.resolvingStream) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xBB000000)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .background(XuperColors.SurfaceCard, RoundedCornerShape(16.dp))
+                                .border(1.dp, XuperColors.GoldPrimary, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 32.dp, vertical = 24.dp)
+                        ) {
+                            CircularProgressIndicator(color = XuperColors.GoldPrimary)
+                            Spacer(Modifier.height(14.dp))
+                            Text("Preparando señal HD...", color = XuperColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Lightweight overlay scrim when rail is expanded (zero content relayout)
+            if (railExpanded) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 206.dp)
+                        .background(Color(0x66000000))
+                )
+            }
+
+            // Floating overlay NavRail: never resizes or re-measures catalog content
+            TvNavRail(
+                activeProfile = state.activeProfile,
+                selectedTab = state.selectedTab,
+                expanded = railExpanded,
+                onRailFocusChanged = { hasFocus -> if (hasFocus) railExpanded = true },
+                onSelectTab = onSelectTab,
+                onEnterContent = moveFocusToContent,
+                onSwitchProfile = onSwitchProfile
+            )
+        }
+
+        if (showScreensaver) {
+            CinemaScreensaverOverlay(
+                items = state.sections.flatMap { it.items }.take(15),
+                onDismiss = {
+                    showScreensaver = false
+                    lastActivityMs = System.currentTimeMillis()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvNavRail(
+    activeProfile: UserProfile?,
+    selectedTab: NavTab,
+    expanded: Boolean,
+    onRailFocusChanged: (Boolean) -> Unit,
+    onSelectTab: (NavTab) -> Unit,
+    onEnterContent: () -> Unit,
+    onSwitchProfile: () -> Unit
+) {
+    val visibleTabs = remember(activeProfile?.isKids) {
+        if (activeProfile?.isKids == true) {
+            listOf(NavTab.KIDS, NavTab.MY_LIST, NavTab.SEARCH, NavTab.SETTINGS)
+        } else {
+            NavTab.entries
+        }
+    }
+    val tabRequesters = remember { NavTab.entries.associateWith { FocusRequester() } }
+    var wasRailFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeProfile?.id) {
+        val initial = visibleTabs.firstOrNull() ?: return@LaunchedEffect
+        try {
+            tabRequesters[initial]?.requestFocus()
+        } catch (_: Exception) {}
+    }
+
+    val railWidth = if (expanded) 206.dp else 72.dp
+    val showLabels = expanded
+
+    Column(
+        modifier = Modifier
+            .width(railWidth)
+            .fillMaxHeight()
+            .shadow(if (expanded) 20.dp else 0.dp)
+            .focusProperties {
+                onEnter = {
+                    if (!wasRailFocused) {
+                        tabRequesters[selectedTab]?.requestFocus()
+                    }
+                }
+            }
+            .onFocusChanged {
+                wasRailFocused = it.hasFocus
+                onRailFocusChanged(it.hasFocus)
+            }
+            .focusGroup()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF160A0D), XuperColors.SurfaceRail, Color(0xFF09090C))
+                )
+            )
+            .border(width = 1.dp, color = Color(0xFF221A1D))
+            .padding(vertical = 16.dp, horizontal = if (showLabels) 12.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalAlignment = if (showLabels) Alignment.Start else Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (showLabels) 6.dp else 0.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (showLabels) Arrangement.spacedBy(10.dp) else Arrangement.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.death_tv_logo),
+                contentDescription = "DEATH TV",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(34.dp)
+            )
+            if (showLabels) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("DEATH", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp, maxLines = 1, softWrap = false)
+                    Spacer(Modifier.width(4.dp))
+                    Text("TV", color = XuperColors.GoldPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Brush.horizontalGradient(listOf(XuperColors.GoldPrimary.copy(alpha = 0.75f), Color.Transparent)))
+        )
+        Spacer(Modifier.height(2.dp))
+
+        visibleTabs.forEachIndexed { index, tab ->
+            val icon = when (tab) {
+                NavTab.MOVIES -> Icons.Default.Movie
+                NavTab.SERIES -> Icons.Default.Tv
+                NavTab.ANIME -> Icons.Default.Animation
+                NavTab.KIDS -> Icons.Default.ChildCare
+                NavTab.LIVE -> Icons.Default.LiveTv
+                NavTab.MY_LIST -> Icons.Default.Bookmark
+                NavTab.SEARCH -> Icons.Default.Search
+                NavTab.SETTINGS -> Icons.Default.Settings
+            }
+            TvNavItem(
+                label = tab.label,
+                icon = icon,
+                selected = tab == selectedTab,
+                expanded = showLabels,
+                modifier = Modifier.focusRequester(tabRequesters.getValue(tab)),
+                onFocused = {
+                    if (wasRailFocused && tab != selectedTab) onSelectTab(tab)
+                },
+                onActivate = {
+                    if (tab != selectedTab) onSelectTab(tab)
+                    onEnterContent()
+                }
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        if (activeProfile != null) {
+            val interactionSource = remember { MutableInteractionSource() }
+            val focused by interactionSource.collectIsFocusedAsState()
+            Surface(
+                onClick = onSwitchProfile,
+                interactionSource = interactionSource,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onTvSelectKey(onSwitchProfile),
+                shape = RoundedCornerShape(10.dp),
+                color = if (focused) XuperColors.SurfaceElevated else XuperColors.SurfaceCard,
+                border = BorderStroke(
+                    width = if (focused) 2.dp else 1.dp,
+                    color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = if (showLabels) 10.dp else 6.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (showLabels) Arrangement.spacedBy(10.dp) else Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(activeProfile.colorHex)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (activeProfile.isKids) Icons.Default.ChildCare else Icons.Default.Person,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (showLabels) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(activeProfile.name, color = XuperColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            Text("Cambiar perfil", color = XuperColors.TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvNavItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit,
+    onActivate: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            TvSoundFx.playFocus(view)
+            onFocused()
+        }
+    }
+
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.04f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "navScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            focused -> XuperColors.GoldPrimary
+            selected -> Color(0xFF281115)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "navBg"
+    )
+    val contentColor = when {
+        focused -> Color.White
+        selected -> XuperColors.GoldHighlight
+        else -> XuperColors.TextSecondary
+    }
+    val border = when {
+        focused -> BorderStroke(2.dp, XuperColors.FocusWhite)
+        selected -> BorderStroke(1.dp, XuperColors.GoldDeep.copy(alpha = 0.65f))
+        else -> null
+    }
+
+    Surface(
+        onClick = {
+            TvSoundFx.playClick(view)
+            onActivate()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .scale(scale)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    when (ev.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER,
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            TvSoundFx.playClick(view)
+                            onActivate()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            },
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = border
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (expanded) 12.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = contentColor, modifier = Modifier.size(19.dp))
+            if (expanded) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = label,
+                    color = contentColor,
+                    fontSize = 14.sp,
+                    fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShimmerCatalogPlaceholder() {
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.65f,
+        animationSpec = infiniteRepeatable(tween(750, easing = LinearEasing), RepeatMode.Reverse),
+        label = "shimmerAlpha"
+    )
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 148.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        items(12) {
+            Box(
+                modifier = Modifier
+                    .width(146.dp)
+                    .height(206.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(XuperColors.SurfaceElevated.copy(alpha = alpha))
+            )
+        }
+    }
+}
+
+@Composable
+private fun Top10Row(
+    items: List<MediaItem>,
+    firstItemModifier: Modifier = Modifier,
+    onFocused: (MediaItem) -> Unit,
+    onClick: (MediaItem) -> Unit
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .background(XuperColors.GoldPrimary, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text("TOP 10", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+            }
+            Text("Tendencias mejor valoradas", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(10.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+        ) {
+            itemsIndexed(items.take(10), key = { _, it -> "top10_${it.contentId}" }) { idx, item ->
+                Box(modifier = Modifier.width(178.dp)) {
+                    Text(
+                        text = "${idx + 1}",
+                        color = Color(0x55E50914),
+                        fontSize = 96.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .offset(x = (-10).dp, y = (-12).dp)
+                    )
+                    Box(modifier = Modifier.padding(start = 32.dp)) {
+                        MediaPosterCard(
+                            item = item,
+                            modifier = if (idx == 0) firstItemModifier else Modifier,
+                            onFocused = { onFocused(item) },
+                            onClick = { onClick(item) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroPreviewStrip(
+    tabTitle: String,
+    featuredItems: List<MediaItem>,
+    focusedItem: MediaItem?,
+    onOpenHero: (MediaItem) -> Unit
+) {
+    val slides = remember(featuredItems) { featuredItems.take(5) }
+    var slideIndex by remember(slides) { mutableStateOf(0) }
+
+    LaunchedEffect(slides, focusedItem?.contentId) {
+        if (slides.size > 1) {
+            while (true) {
+                delay(6000L)
+                slideIndex = (slideIndex + 1) % slides.size
+            }
+        }
+    }
+
+    val activeItem = focusedItem ?: slides.getOrNull(slideIndex)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(138.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(XuperColors.SurfaceCard)
+            .border(1.dp, XuperColors.BorderSubtle, RoundedCornerShape(16.dp))
+    ) {
+        Crossfade(
+            targetState = activeItem,
+            animationSpec = tween(320),
+            label = "heroPreview"
+        ) { current ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (current != null && (current.backdropUrl.isNotBlank() || current.posterUrl.isNotBlank())) {
+                    AsyncImage(
+                        model = current.backdropUrl.ifBlank { current.posterUrl },
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(0.48f)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xF50B0B0E), Color(0xCC0B0B0E), Color(0x440B0B0E))
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 22.dp, end = 128.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                        Text(
+                            text = "${tabTitle.uppercase()} • DESTACADO",
+                            color = XuperColors.GoldPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 2.sp
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = current?.title ?: tabTitle,
+                            color = XuperColors.TextPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (current != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (current.score.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .background(XuperColors.GoldBadgeBg, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("★ ${current.score}", color = XuperColors.StarGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (current.year.isNotBlank()) {
+                                    Text(current.year, color = XuperColors.TextWarm, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(
+                                    text = if (current.isSeries) "Serie • HD" else "Película • HD",
+                                    color = XuperColors.TextSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (current != null) {
+                        Spacer(Modifier.width(12.dp))
+                        TvActionButton(
+                            label = "Ver ahora",
+                            primary = true,
+                            icon = Icons.Default.PlayArrow,
+                            onClick = { onOpenHero(current) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Carousel dot indicators
+        if (slides.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                slides.indices.forEach { i ->
+                    Box(
+                        modifier = Modifier
+                            .width(if (i == slideIndex) 18.dp else 6.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (i == slideIndex) XuperColors.GoldPrimary else Color(0x55FFFFFF))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipTv(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    LaunchedEffect(focused) {
+        if (focused) TvSoundFx.playFocus(view)
+    }
+
+    Surface(
+        onClick = {
+            TvSoundFx.playClick(view)
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier.onTvSelectKey {
+            TvSoundFx.playClick(view)
+            onClick()
+        },
+        shape = RoundedCornerShape(18.dp),
+        color = when {
+            focused -> XuperColors.GoldPrimary
+            selected -> XuperColors.GoldBadgeBg
+            else -> XuperColors.SurfaceCard
+        },
+        border = when {
+            focused -> BorderStroke(2.dp, XuperColors.FocusWhite)
+            selected -> BorderStroke(1.dp, XuperColors.GoldPrimary)
+            else -> BorderStroke(1.dp, XuperColors.BorderSubtle)
+        }
+    ) {
+        Text(
+            text = label,
+            color = when {
+                focused -> Color.White
+                selected -> XuperColors.GoldHighlight
+                else -> XuperColors.TextSecondary
+            },
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun CatalogContent(
+    title: String,
+    sections: List<CatalogSection>,
+    history: List<WatchHistoryEntry>,
+    focusedItem: MediaItem?,
+    catalogSort: CatalogSort,
+    yearFilter: YearFilter,
+    isLoading: Boolean,
+    error: String?,
+    firstFocusRequester: FocusRequester,
+    onSetSort: (CatalogSort) -> Unit,
+    onSetYearFilter: (YearFilter) -> Unit,
+    onSurpriseMe: () -> Unit,
+    onRetry: () -> Unit,
+    onItemFocused: (MediaItem) -> Unit,
+    onSelectItem: (MediaItem) -> Unit
+) {
+    val allItems = remember(sections) { sections.flatMap { it.items }.distinctBy { it.contentId } }
+    val top10 = remember(allItems) {
+        allItems.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }.take(10)
+    }
+    val showTop10 = top10.size >= 5 && catalogSort == CatalogSort.FEATURED && yearFilter == YearFilter.ALL
+    val lastWatched = history.firstOrNull()?.item
+    val becauseYouWatched = remember(allItems, lastWatched) {
+        if (lastWatched == null) emptyList()
+        else allItems.filter { it.contentId != lastWatched.contentId }.take(12)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        HeroPreviewStrip(
+            tabTitle = title,
+            featuredItems = top10,
+            focusedItem = focusedItem,
+            onOpenHero = onSelectItem
+        )
+        Spacer(Modifier.height(10.dp))
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 2.dp, end = 40.dp, top = 2.dp, bottom = 2.dp)
+        ) {
+            item(key = "surprise_me") {
+                FilterChipTv(label = "🎲 Sorpréndeme", selected = false, onClick = onSurpriseMe)
+            }
+            items(CatalogSort.entries, key = { "sort_${it.name}" }) { sort ->
+                FilterChipTv(label = sort.label, selected = sort == catalogSort, onClick = { onSetSort(sort) })
+            }
+            item(key = "sep") {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .width(1.dp)
+                        .height(18.dp)
+                        .background(XuperColors.BorderSubtle)
+                )
+            }
+            items(YearFilter.entries, key = { "year_${it.name}" }) { yf ->
+                FilterChipTv(label = yf.label, selected = yf == yearFilter, onClick = { onSetYearFilter(yf) })
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        when {
+            isLoading && sections.isEmpty() -> ShimmerCatalogPlaceholder()
+            error != null && sections.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error, color = XuperColors.TextSecondary, fontSize = 16.sp)
+                        Spacer(Modifier.height(12.dp))
+                        TvActionButton(
+                            label = "Reintentar",
+                            primary = true,
+                            modifier = Modifier.focusRequester(firstFocusRequester),
+                            onClick = onRetry
+                        )
+                    }
+                }
+            }
+            sections.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Sin títulos para este filtro", color = XuperColors.TextSecondary, fontSize = 16.sp)
+                        Spacer(Modifier.height(10.dp))
+                        TvActionButton(
+                            label = "Limpiar filtros",
+                            primary = true,
+                            modifier = Modifier.focusRequester(firstFocusRequester),
+                            onClick = {
+                                onSetSort(CatalogSort.FEATURED)
+                                onSetYearFilter(YearFilter.ALL)
+                            }
+                        )
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                    contentPadding = PaddingValues(bottom = 32.dp)
+                ) {
+                    // 1. Continue Watching row
+                    if (history.isNotEmpty()) {
+                        item(key = "continue_watching") {
+                            Column {
+                                Text("Seguir viendo", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 8.dp))
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
+                                    itemsIndexed(history.take(12), key = { _, h -> "hist_${h.item.contentId}" }) { idx, entry ->
+                                        MediaPosterCard(
+                                            item = entry.item,
+                                            progress = entry.progressFraction,
+                                            badgeText = entry.episodeLabel.ifBlank { null },
+                                            modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                            onFocused = { onItemFocused(entry.item) },
+                                            onClick = { onSelectItem(entry.item) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Netflix-style Top 10 row
+                    if (showTop10) {
+                        item(key = "top_10_row") {
+                            Top10Row(
+                                items = top10,
+                                firstItemModifier = if (history.isEmpty()) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                onFocused = onItemFocused,
+                                onClick = onSelectItem
+                            )
+                        }
+                    }
+
+                    // 3. "Because you watched..." recommendations
+                    if (lastWatched != null && becauseYouWatched.isNotEmpty()) {
+                        item(key = "because_you_watched") {
+                            Column {
+                                Text(
+                                    text = "Porque viste ${lastWatched.title}",
+                                    color = XuperColors.TextPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
+                                    items(becauseYouWatched, key = { "rec_${it.contentId}" }) { item ->
+                                        MediaPosterCard(
+                                            item = item,
+                                            onFocused = { onItemFocused(item) },
+                                            onClick = { onSelectItem(item) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Main catalog sections
+                    itemsIndexed(sections, key = { _, it -> it.title }) { secIdx, section ->
+                        Column {
+                            Text(
+                                text = section.title,
+                                color = XuperColors.TextPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                itemsIndexed(section.items, key = { _, it -> "${section.title}_${it.contentId}" }) { itemIdx, item ->
+                                    val assignFirst = history.isEmpty() && !showTop10 && secIdx == 0 && itemIdx == 0
+                                    MediaPosterCard(
+                                        item = item,
+                                        modifier = if (assignFirst) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                        onFocused = { onItemFocused(item) },
+                                        onClick = { onSelectItem(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MyListContent(
+    profileName: String,
+    profileData: ProfileData,
+    firstFocusRequester: FocusRequester,
+    onOpenItem: (MediaItem) -> Unit,
+    onPlayChannel: (LiveChannel) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text("Mi Lista • $profileName", color = XuperColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+
+        if (profileData.history.isEmpty() && profileData.favorites.isEmpty() && profileData.favoriteChannels.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Tu historial, películas guardadas y canales favoritos aparecerán aquí.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 16.sp
+                )
+            }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+                contentPadding = PaddingValues(bottom = 32.dp)
+            ) {
+                if (profileData.history.isNotEmpty()) {
+                    item(key = "ml_history") {
+                        Column {
+                            Text("Historial y Seguir viendo", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                itemsIndexed(profileData.history, key = { _, h -> "h_${h.item.contentId}" }) { idx, h ->
+                                    MediaPosterCard(
+                                        item = h.item,
+                                        progress = h.progressFraction,
+                                        badgeText = h.episodeLabel.ifBlank { null },
+                                        modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                        onClick = { onOpenItem(h.item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (profileData.favorites.isNotEmpty()) {
+                    item(key = "ml_favs") {
+                        Column {
+                            Text("Guardados en Mi Lista (${profileData.favorites.size})", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                itemsIndexed(profileData.favorites, key = { _, f -> "f_${f.contentId}" }) { idx, item ->
+                                    val assign = profileData.history.isEmpty() && idx == 0
+                                    MediaPosterCard(
+                                        item = item,
+                                        modifier = if (assign) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                        onClick = { onOpenItem(item) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (profileData.favoriteChannels.isNotEmpty()) {
+                    item(key = "ml_channels") {
+                        Column {
+                            Text("Canales Favoritos (${profileData.favoriteChannels.size})", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(profileData.favoriteChannels, key = { "fc_${it.channelCode}" }) { ch ->
+                                    LiveChannelCard(
+                                        channel = ch,
+                                        isFavorite = true,
+                                        modifier = Modifier.width(230.dp),
+                                        onClick = { onPlayChannel(ch) },
+                                        onToggleFavorite = {}
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaPosterCard(
+    item: MediaItem,
+    modifier: Modifier = Modifier,
+    progress: Float = 0f,
+    badgeText: String? = null,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            TvSoundFx.playFocus(view)
+            onFocused()
+        }
+    }
+
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+        label = "posterScale"
+    )
+
+    Column(
+        modifier = modifier
+            .width(146.dp)
+            .scale(scale)
+            .onTvSelectKey {
+                TvSoundFx.playClick(view)
+                onClick()
+            }
+            .clickable(interactionSource = interactionSource, indication = null) {
+                TvSoundFx.playClick(view)
+                onClick()
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(206.dp)
+                .shadow(if (focused) 14.dp else 2.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .background(XuperColors.SurfaceCard)
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle,
+                    shape = RoundedCornerShape(10.dp)
+                )
+        ) {
+            AsyncImage(
+                model = item.posterUrl,
+                placeholder = painterResource(id = R.drawable.bg_placeholder_vertical),
+                error = painterResource(id = R.drawable.bg_placeholder_vertical),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (focused) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(1.5.dp, XuperColors.GoldPrimary.copy(alpha = 0.9f), RoundedCornerShape(10.dp))
+                )
+            }
+            if (item.score.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(Color(0xD80B0B0E), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("★ ${item.score}", color = XuperColors.StarGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (!badgeText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(badgeText, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (progress > 0.02f) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(4.dp),
+                    color = XuperColors.GoldPrimary,
+                    trackColor = Color(0x66000000)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.title,
+            color = if (focused) XuperColors.FocusWhite else XuperColors.TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun channelBrandStyle(name: String): Pair<String, List<Color>> {
+    val u = name.uppercase()
+    return when {
+        u.contains("ESPN") -> "ESPN" to listOf(Color(0xFFD90429), Color(0xFF7A0416))
+        u.contains("TNT") -> "TNT" to listOf(Color(0xFF0284C7), Color(0xFF0C4A6E))
+        u.contains("TYC") -> "TYC" to listOf(Color(0xFF2563EB), Color(0xFF1E3A8A))
+        u.contains("FOX") -> "FOX" to listOf(Color(0xFFEA580C), Color(0xFF7C2D12))
+        u.contains("DSPORTS") || u.contains("DIRECTV") -> "DSP" to listOf(Color(0xFF0EA5E9), Color(0xFF0369A1))
+        u.contains("TUDN") -> "TUDN" to listOf(Color(0xFF16A34A), Color(0xFF14532D))
+        u.contains("WIN") -> "WIN" to listOf(Color(0xFFF97316), Color(0xFF9A3412))
+        u.contains("DAZN") -> "DAZN" to listOf(Color(0xFF3F3F46), Color(0xFF18181B))
+        u.contains("MOVISTAR") -> "MOV" to listOf(Color(0xFF0284C7), Color(0xFF172554))
+        u.contains("GOL") -> "GOL" to listOf(Color(0xFFEAB308), Color(0xFF713F12))
+        u.contains("CARACOL") -> "CAR" to listOf(Color(0xFF0EA5E9), Color(0xFF1E3A8A))
+        u.contains("RCN") -> "RCN" to listOf(Color(0xFF16A34A), Color(0xFF14532D))
+        u.contains("CNN") -> "CNN" to listOf(Color(0xFFDC2626), Color(0xFF7F1D1D))
+        u.contains("HBO") -> "HBO" to listOf(Color(0xFF7C3AED), Color(0xFF3B0764))
+        u.contains("DISNEY") -> "DIS" to listOf(Color(0xFF2563EB), Color(0xFF1E1B4B))
+        u.contains("MTV") -> "MTV" to listOf(Color(0xFFEC4899), Color(0xFF831843))
+        u.contains("TELEFE") -> "TLF" to listOf(Color(0xFF2563EB), Color(0xFF1E3A8A))
+        u.contains("TN") || u.contains("C5N") -> "NEWS" to listOf(Color(0xFFDC2626), Color(0xFF450A0A))
+        u.contains("AZTECA") || u.contains("TELEVISA") -> "MX" to listOf(Color(0xFF15803D), Color(0xFF14532D))
+        u.contains("RTVE") || u.contains("ANTENA") -> "ES" to listOf(Color(0xFFD97706), Color(0xFF78350F))
+        else -> {
+            val abbr = u.replace(Regex("[^A-Z0-9]"), "").take(3).ifBlank { "TV" }
+            abbr to listOf(Color(0xFFB20710), Color(0xFF450A0A))
+        }
+    }
+}
+
+@Composable
+private fun LiveTvContent(
+    categories: List<LiveCategory>,
+    selectedCategoryId: String,
+    channels: List<LiveChannel>,
+    favoriteChannelCodes: Set<String>,
+    deadChannelCodes: Set<String> = emptySet(),
+    hideDeadChannels: Boolean = false,
+    isCheckingSignals: Boolean = false,
+    filterQuery: String,
+    isLoading: Boolean,
+    error: String?,
+    firstFocusRequester: FocusRequester,
+    onSelectCategory: (String) -> Unit,
+    onFilterChange: (String) -> Unit,
+    onSelectChannel: (LiveChannel) -> Unit,
+    onToggleFavoriteChannel: (LiveChannel) -> Unit,
+    onCheckSignals: () -> Unit = {},
+    onToggleHideDead: () -> Unit = {},
+    onAddReminder: (LiveChannel) -> Unit = {}
+) {
+    var focusedChannel by remember(channels) { mutableStateOf(channels.firstOrNull()) }
+    var reminderToast by remember { mutableStateOf<String?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Live TV Spotlight Preview Banner with Live EPG
+        val spotlight = focusedChannel ?: channels.firstOrNull()
+        val spotlightEpg = remember(spotlight?.channelCode) {
+            spotlight?.let { EpgAndLiveHelper.getCurrentEpg(it) }
+        }
+        val (spotAbbr, spotGrad) = channelBrandStyle(spotlight?.name.orEmpty())
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(106.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(spotGrad.first().copy(alpha = 0.28f), XuperColors.SurfaceCard, Color(0xFF0E0E12))
+                    )
+                )
+                .border(1.dp, spotGrad.first().copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 18.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(end = 132.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brush.linearGradient(spotGrad))
+                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(spotAbbr, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 0.5.sp)
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .background(XuperColors.LiveRed, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("● EN VIVO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        }
+                        Text(
+                            text = spotlight?.name ?: "TV en Vivo • DEATH TV",
+                            color = XuperColors.TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (spotlightEpg != null) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "Ahora: ${spotlightEpg.nowTitle} (${spotlightEpg.timeRange})  •  Sig: ${spotlightEpg.nextTitle}",
+                            color = XuperColors.TextWarm,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { spotlightEpg.progress },
+                            modifier = Modifier.fillMaxWidth(0.75f).height(3.dp),
+                            color = XuperColors.GoldPrimary,
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = onFilterChange,
+                    singleLine = true,
+                    placeholder = { Text("Filtrar canal...", color = XuperColors.TextMuted, fontSize = 13.sp) },
+                    modifier = Modifier.width(196.dp).height(48.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = XuperColors.TextPrimary,
+                        unfocusedTextColor = XuperColors.TextPrimary,
+                        focusedBorderColor = XuperColors.GoldPrimary,
+                        unfocusedBorderColor = XuperColors.BorderSubtle
+                    )
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Live TV Smart Tools Row (Signal Health Checker, Hide Dead, Reminder)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChipTv(
+                label = if (isCheckingSignals) "Verificando señales..." else "Verificar señales",
+                selected = isCheckingSignals,
+                onClick = onCheckSignals
+            )
+            if (deadChannelCodes.isNotEmpty()) {
+                FilterChipTv(
+                    label = if (hideDeadChannels) "Mostrar todos (${deadChannelCodes.size} caídos)" else "Ocultar caídos (${deadChannelCodes.size})",
+                    selected = hideDeadChannels,
+                    onClick = onToggleHideDead
+                )
+            }
+            if (spotlight != null) {
+                FilterChipTv(
+                    label = "🔔 Recordar ${spotlight.name.take(12)} (+5m)",
+                    selected = false,
+                    onClick = {
+                        onAddReminder(spotlight)
+                        reminderToast = "Recordatorio programado para ${spotlight.name} en 5 min"
+                    }
+                )
+            }
+            if (!reminderToast.isNullOrBlank()) {
+                Text(reminderToast.orEmpty(), color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)
+        ) {
+            itemsIndexed(categories, key = { _, it -> it.id }) { idx, cat ->
+                FilterChipTv(
+                    label = cat.name,
+                    selected = cat.id == selectedCategoryId,
+                    modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                    onClick = { onSelectCategory(cat.id) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            isLoading && channels.isEmpty() -> ShimmerCatalogPlaceholder()
+            error != null && channels.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(error, color = XuperColors.TextSecondary, fontSize = 16.sp)
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 225.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp, start = 4.dp, end = 4.dp)
+                ) {
+                    itemsIndexed(channels, key = { _, it -> "${it.channelCode}_${it.channelNumber}" }) { _, ch ->
+                        LiveChannelCard(
+                            channel = ch,
+                            isFavorite = favoriteChannelCodes.contains(ch.channelCode),
+                            isDead = deadChannelCodes.contains(ch.channelCode),
+                            onFocused = { focusedChannel = ch },
+                            onClick = { onSelectChannel(ch) },
+                            onToggleFavorite = { onToggleFavoriteChannel(ch) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveChannelCard(
+    channel: LiveChannel,
+    isFavorite: Boolean,
+    isDead: Boolean = false,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+        label = "liveCardScale"
+    )
+    val (abbr, gradColors) = remember(channel.name) { channelBrandStyle(channel.name) }
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            TvSoundFx.playFocus(view)
+            onFocused()
+        }
+    }
+
+    Surface(
+        onClick = {
+            TvSoundFx.playClick(view)
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .height(94.dp)
+            .scale(scale)
+            .shadow(if (focused) 12.dp else 2.dp, RoundedCornerShape(14.dp))
+            .onTvSelectKey {
+                TvSoundFx.playClick(view)
+                onClick()
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = if (focused) Color(0xFF22222B) else XuperColors.SurfaceCard,
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else 1.dp,
+            color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (focused) {
+                        Brush.horizontalGradient(listOf(gradColors.first().copy(alpha = 0.25f), Color.Transparent))
+                    } else {
+                        Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                    }
+                )
+        ) {
+            // Left network color accent strip
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(Brush.verticalGradient(gradColors))
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (channel.logoUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = channel.logoUrl,
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0E0E12))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Brush.linearGradient(gradColors))
+                            .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = abbr,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "#%02d".format(channel.channelNumber),
+                            color = XuperColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .background(if (isDead) Color(0xFF4B5563) else XuperColors.LiveRed.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(if (isDead) "CAÍDO" else "LIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = channel.name,
+                        color = XuperColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (channel.categoryName.isNotBlank()) {
+                        Text(
+                            text = channel.categoryName,
+                            color = if (focused) XuperColors.GoldHighlight else XuperColors.TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = "Favorito",
+                    tint = if (isFavorite) XuperColors.StarGold else XuperColors.TextMuted,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable(onClick = onToggleFavorite)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchContent(
+    query: String,
+    recentSearches: List<String>,
+    results: List<MediaItem>,
+    liveResults: List<LiveChannel>,
+    searchFilter: SearchFilter,
+    favoriteChannelCodes: Set<String>,
+    isLoading: Boolean,
+    error: String?,
+    firstFocusRequester: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    onSetFilter: (SearchFilter) -> Unit,
+    onSearch: () -> Unit,
+    onPickRecent: (String) -> Unit,
+    onSelectItem: (MediaItem) -> Unit,
+    onSelectLiveChannel: (LiveChannel) -> Unit,
+    onToggleFavoriteChannel: (LiveChannel) -> Unit
+) {
+    var voiceNote by remember { mutableStateOf<String?>(null) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchBtnFocus = remember { FocusRequester() }
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                voiceNote = null
+                keyboardController?.hide()
+                onPickRecent(spoken)
+            }
+        }
+    }
+
+    val triggerChipSearch: (String) -> Unit = { term ->
+        keyboardController?.hide()
+        try { searchBtnFocus.requestFocus() } catch (_: Exception) {}
+        onPickRecent(term)
+    }
+
+    val triggerButtonSearch: () -> Unit = {
+        keyboardController?.hide()
+        try { searchBtnFocus.requestFocus() } catch (_: Exception) {}
+        onSearch()
+    }
+
+    val trendingQueries = remember {
+        listOf("Betty", "Dragon Ball", "Spider-Man", "Avengers", "One Piece", "Batman", "Harry Potter", "Naruto")
+    }
+
+    val movieResults = remember(results) { results.filter { !it.isSeries } }
+    val seriesResults = remember(results) { results.filter { it.isSeries } }
+    val visibleVod = remember(results, searchFilter) {
+        when (searchFilter) {
+            SearchFilter.ALL -> results
+            SearchFilter.MOVIES -> movieResults
+            SearchFilter.SERIES -> seriesResults
+            SearchFilter.LIVE -> emptyList()
+        }
+    }
+    val visibleLive = remember(liveResults, searchFilter) {
+        when (searchFilter) {
+            SearchFilter.ALL, SearchFilter.LIVE -> liveResults
+            else -> emptyList()
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 132.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Buscador DEATH TV", color = XuperColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            if (results.isNotEmpty() || liveResults.isNotEmpty()) {
+                Text(
+                    text = "${results.size} títulos • ${liveResults.size} canales",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 132.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("Escribe película, serie, anime o canal (ej. ESPN, Betty)...", color = XuperColors.TextMuted) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { triggerButtonSearch() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = XuperColors.TextPrimary,
+                    unfocusedTextColor = XuperColors.TextPrimary,
+                    focusedBorderColor = XuperColors.GoldPrimary,
+                    unfocusedBorderColor = XuperColors.BorderSubtle
+                )
+            )
+            if (query.isNotBlank()) {
+                TvActionButton(label = "Limpiar", primary = false, onClick = { onQueryChange("") })
+            }
+            TvActionButton(
+                label = "Voz",
+                primary = false,
+                icon = Icons.Default.Mic,
+                onClick = {
+                    try {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-CO")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Di el nombre de la película, serie o canal...")
+                        }
+                        voiceLauncher.launch(intent)
+                    } catch (_: Exception) {
+                        voiceNote = "Búsqueda por voz no disponible en este dispositivo"
+                    }
+                }
+            )
+            TvActionButton(
+                label = "Buscar",
+                primary = true,
+                icon = Icons.Default.Search,
+                modifier = Modifier
+                    .focusRequester(searchBtnFocus)
+                    .focusRequester(firstFocusRequester),
+                onClick = triggerButtonSearch
+            )
+        }
+
+        if (!voiceNote.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(voiceNote.orEmpty(), color = XuperColors.GoldHighlight, fontSize = 13.sp)
+        }
+
+        // Result type filter tabs when results exist
+        if (results.isNotEmpty() || liveResults.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 36.dp)
+            ) {
+                items(SearchFilter.entries, key = { "sf_${it.name}" }) { f ->
+                    val count = when (f) {
+                        SearchFilter.ALL -> results.size + liveResults.size
+                        SearchFilter.MOVIES -> movieResults.size
+                        SearchFilter.SERIES -> seriesResults.size
+                        SearchFilter.LIVE -> liveResults.size
+                    }
+                    FilterChipTv(
+                        label = "${f.label} ($count)",
+                        selected = f == searchFilter,
+                        onClick = { onSetFilter(f) }
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            isLoading -> ShimmerCatalogPlaceholder()
+            query.isBlank() && results.isEmpty() && liveResults.isEmpty() -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    if (recentSearches.isNotEmpty()) {
+                        item(key = "sec_recent") {
+                            Column {
+                                Text("Búsquedas recientes", color = XuperColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(recentSearches, key = { "rec_$it" }) { term ->
+                                        FilterChipTv(label = term, selected = false, onClick = { triggerChipSearch(term) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item(key = "sec_trending") {
+                        Column {
+                            Text("Tendencias para buscar", color = XuperColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(trendingQueries, key = { "tr_$it" }) { term ->
+                                    FilterChipTv(label = "🔥 $term", selected = false, onClick = { triggerChipSearch(term) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            error != null && visibleVod.isEmpty() && visibleLive.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(error, color = XuperColors.TextSecondary, fontSize = 16.sp)
+            }
+            else -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
+            ) {
+                if (visibleLive.isNotEmpty()) {
+                    item(key = "search_live_row") {
+                        Column {
+                            Text("Canales en Vivo (${visibleLive.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(visibleLive, key = { "sl_${it.channelCode}" }) { ch ->
+                                    LiveChannelCard(
+                                        channel = ch,
+                                        isFavorite = favoriteChannelCodes.contains(ch.channelCode),
+                                        modifier = Modifier.width(240.dp),
+                                        onClick = { onSelectLiveChannel(ch) },
+                                        onToggleFavorite = { onToggleFavoriteChannel(ch) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (visibleVod.isNotEmpty()) {
+                    item(key = "search_vod_header") {
+                        Text("Películas y Series (${visibleVod.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    }
+                    val chunked = visibleVod.chunked(5)
+                    itemsIndexed(chunked, key = { idx, _ -> "vod_row_$idx" }) { _, rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowItems.forEach { item ->
+                                MediaPosterCard(item = item, onClick = { onSelectItem(item) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvActionButton(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    onClick: () -> Unit
+) {
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "btnScale"
+    )
+
+    val containerColor = when {
+        focused && primary -> XuperColors.GoldWarm
+        focused -> XuperColors.SurfaceElevated
+        primary -> XuperColors.GoldPrimary
+        else -> XuperColors.SurfaceCard
+    }
+
+    Button(
+        onClick = {
+            TvSoundFx.playClick(view)
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .height(48.dp)
+            .scale(scale)
+            .onTvSelectKey {
+                TvSoundFx.playClick(view)
+                onClick()
+            },
+        shape = RoundedCornerShape(10.dp),
+        border = if (focused) BorderStroke(2.dp, XuperColors.FocusWhite) else BorderStroke(1.dp, XuperColors.BorderSubtle),
+        colors = ButtonDefaults.buttonColors(containerColor = containerColor)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = Color.White)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, color = Color.White, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MetaBadge(text: String, accent: Boolean = false, star: Boolean = false) {
+    Box(
+        modifier = Modifier
+            .background(
+                when {
+                    accent -> XuperColors.GoldPrimary
+                    star -> Color(0x33FACC15)
+                    else -> Color(0xCC1E1E26)
+                },
+                RoundedCornerShape(6.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    accent -> XuperColors.GoldWarm
+                    star -> Color(0x88FACC15)
+                    else -> XuperColors.BorderSubtle
+                },
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = text,
+            color = if (star) XuperColors.StarGold else Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun DetailScreen(
+    detail: MediaDetail,
+    relatedItems: List<MediaItem>,
+    isFavorite: Boolean,
+    resumePositionMs: Long,
+    selectedSeasonNumber: Int = 1,
+    watchedEpisodes: Set<String> = emptySet(),
+    isDetailLoading: Boolean,
+    resolving: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onPlayMovie: () -> Unit,
+    onPlayEpisode: (EpisodeItem) -> Unit,
+    onSelectSeason: (SeasonItem) -> Unit = {},
+    onWatchTrailer: () -> Unit = {},
+    onSelectRelated: (MediaItem) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val playFocus = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    var heroButtonFocused by remember { mutableStateOf(true) }
+    var heroFocusTick by remember { mutableIntStateOf(0) }
+    val heroKeepTopModifier = Modifier.onFocusChanged {
+        heroButtonFocused = it.hasFocus
+        if (it.isFocused) heroFocusTick++
+    }
+
+    LaunchedEffect(detail.contentId) {
+        try {
+            playFocus.requestFocus()
+        } catch (_: Exception) {}
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(heroFocusTick, detail.episodes.size, isDetailLoading) {
+        if (heroButtonFocused) {
+            kotlinx.coroutines.delay(50)
+            listState.scrollToItem(0)
+        }
+    }
+
+    val playLabel = when {
+        resumePositionMs > 5_000L -> "Continuar (${formatShortMs(resumePositionMs)})"
+        detail.isSeries -> "Reproducir Episodio 1"
+        else -> "Reproducir ahora"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(XuperColors.BgBlack)
+    ) {
+        // Vivid full-bleed cinematic backdrop
+        if (detail.backdropUrl.isNotBlank() || detail.posterUrl.isNotBlank()) {
+            AsyncImage(
+                model = detail.backdropUrl.ifBlank { detail.posterUrl },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.52f)
+            )
+        }
+        // Horizontal + vertical cinema scrim so artwork shines on the right while left stays crisp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xF508080B), Color(0xCC0B0B0E), Color(0x440B0B0E))
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0x4408080B), Color(0x8808080B), XuperColors.BgBlack)
+                    )
+                )
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 34.dp),
+            contentPadding = PaddingValues(top = 20.dp, bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item(key = "hero_detail") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = detail.posterUrl,
+                        placeholder = painterResource(id = R.drawable.bg_placeholder_vertical),
+                        error = painterResource(id = R.drawable.bg_placeholder_vertical),
+                        contentDescription = detail.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(156.dp)
+                            .height(224.dp)
+                            .shadow(20.dp, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.5.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
+                            .background(XuperColors.SurfaceCard)
+                    )
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (detail.isSeries) "DEATH TV • SERIE" else "DEATH TV • PELÍCULA",
+                            color = XuperColors.GoldPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 2.5.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = detail.title,
+                            color = XuperColors.TextPrimary,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 34.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        // Rich Metadata Pills
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (detail.score.isNotBlank()) MetaBadge("★ ${detail.score}", star = true)
+                            if (detail.year.isNotBlank()) MetaBadge(detail.year)
+                            MetaBadge("HD 1080p", accent = true)
+                            MetaBadge("LAT / SUB")
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        if (isDetailLoading && detail.description.isBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = XuperColors.GoldPrimary
+                                )
+                                Text("Cargando sinopsis y episodios...", color = XuperColors.TextWarm, fontSize = 14.sp)
+                            }
+                        } else {
+                            Text(
+                                text = detail.description.ifBlank { "Disponible en alta definición para reproducción inmediata en DEATH TV." },
+                                color = XuperColors.TextWarm,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            TvActionButton(
+                                label = playLabel,
+                                primary = true,
+                                icon = Icons.Default.PlayArrow,
+                                modifier = Modifier
+                                    .focusRequester(playFocus)
+                                    .then(heroKeepTopModifier),
+                                onClick = onPlayMovie
+                            )
+                            TvActionButton(
+                                label = if (isFavorite) "En Mi Lista" else "Mi Lista",
+                                primary = false,
+                                icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
+                                modifier = heroKeepTopModifier,
+                                onClick = onToggleFavorite
+                            )
+                            TvActionButton(
+                                label = "Tráiler",
+                                primary = false,
+                                modifier = heroKeepTopModifier,
+                                onClick = onWatchTrailer
+                            )
+                            TvActionButton(
+                                label = "Volver",
+                                primary = false,
+                                modifier = heroKeepTopModifier,
+                                onClick = onBack
+                            )
+                        }
+
+                        if (!error.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(error, color = Color(0xFFF87171), fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+
+            // Season Selector Tabs (T1, T2, T3...) when series has multiple seasons
+            if (detail.seasons.size > 1) {
+                item(key = "seasons_tabs") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
+                    ) {
+                        items(detail.seasons, key = { "${it.seasonNumber}_${it.contentId}" }) { season ->
+                            FilterChipTv(
+                                label = "Temporada ${season.seasonNumber}",
+                                selected = season.seasonNumber == selectedSeasonNumber,
+                                onClick = { onSelectSeason(season) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Netflix-style 16:9 Episode Thumbnail Cards with Watched Badge
+            if (detail.episodes.isNotEmpty()) {
+                item(key = "episodes_section") {
+                    Column {
+                        Text(
+                            text = "Episodios (${detail.episodes.size})",
+                            color = XuperColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)
+                        ) {
+                            items(detail.episodes, key = { it.contentId }) { ep ->
+                                val isWatched = watchedEpisodes.contains(ep.contentId)
+                                val interactionSource = remember { MutableInteractionSource() }
+                                val focused by interactionSource.collectIsFocusedAsState()
+                                val scale by animateFloatAsState(
+                                    targetValue = if (focused) 1.06f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+                                    label = "epScale"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(264.dp)
+                                        .height(146.dp)
+                                        .scale(scale)
+                                        .shadow(if (focused) 16.dp else 4.dp, RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(XuperColors.SurfaceCard)
+                                        .border(
+                                            width = if (focused) 2.5.dp else 1.dp,
+                                            color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .onTvSelectKey { onPlayEpisode(ep) }
+                                        .clickable(interactionSource = interactionSource, indication = null) { onPlayEpisode(ep) }
+                                ) {
+                                    AsyncImage(
+                                        model = ep.posterUrl.ifBlank { detail.backdropUrl.ifBlank { detail.posterUrl } },
+                                        contentDescription = ep.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().alpha(if (focused) 0.85f else 0.6f)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color(0x22000000), Color(0x66000000), Color(0xEE08080B))
+                                                )
+                                            )
+                                    )
+                                    // Episode number pill
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(10.dp)
+                                            .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        Text("EP ${ep.number}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                    }
+                                    if (isWatched) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(10.dp)
+                                                .background(Color(0xDD059669), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text("✓ VISTO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                        }
+                                    }
+                                    // Center Play Icon on focus
+                                    if (focused) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(46.dp)
+                                                .clip(CircleShape)
+                                                .background(XuperColors.GoldPrimary.copy(alpha = 0.92f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = ep.title,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // "More Like This" row so Movies & Series screens feel rich and interactive
+            if (relatedItems.isNotEmpty()) {
+                item(key = "related_section") {
+                    Column {
+                        Text(
+                            text = "También te puede gustar",
+                            color = XuperColors.TextPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)
+                        ) {
+                            items(relatedItems, key = { "rel_${it.contentId}" }) { item ->
+                                MediaPosterCard(
+                                    item = item,
+                                    onClick = { onSelectRelated(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (resolving) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = XuperColors.GoldPrimary)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Cargando video...", color = XuperColors.TextPrimary, fontSize = 16.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun formatShortMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}

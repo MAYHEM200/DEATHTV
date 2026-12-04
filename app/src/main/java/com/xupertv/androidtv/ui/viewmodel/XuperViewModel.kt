@@ -1,0 +1,1009 @@
+package com.xupertv.androidtv.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.xupertv.androidtv.data.live.ChannelReminder
+import com.xupertv.androidtv.data.live.EpgAndLiveHelper
+import com.xupertv.androidtv.data.model.CatalogSection
+import com.xupertv.androidtv.data.model.EpisodeItem
+import com.xupertv.androidtv.data.model.LiveCategory
+import com.xupertv.androidtv.data.model.LiveChannel
+import com.xupertv.androidtv.data.model.MediaDetail
+import com.xupertv.androidtv.data.model.MediaItem
+import com.xupertv.androidtv.data.model.ResolvedStream
+import com.xupertv.androidtv.data.model.SeasonItem
+import com.xupertv.androidtv.data.profile.ProfileData
+import com.xupertv.androidtv.data.profile.ProfileStore
+import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.data.repository.ServiceCheckResult
+import com.xupertv.androidtv.data.repository.XuperRepository
+import com.xupertv.androidtv.tv.AndroidTvIntegration
+import com.xupertv.androidtv.ui.sound.TvSoundFx
+import com.xupertv.androidtv.ui.theme.AppThemePreset
+import com.xupertv.androidtv.ui.theme.XuperColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class NavTab(val label: String, val rootKey: String) {
+    MOVIES("Películas", "movies"),
+    SERIES("Series", "series"),
+    ANIME("Anime", "anime"),
+    KIDS("Infantil", "kids"),
+    LIVE("TV en Vivo", "live"),
+    MY_LIST("Mi Lista", "mylist"),
+    SEARCH("Buscar", "search"),
+    SETTINGS("Ajustes", "settings")
+}
+
+enum class CatalogSort(val label: String) {
+    FEATURED("Destacados"),
+    TOP_RATED("Mejor ★"),
+    NEWEST("Más recientes"),
+    ALPHA("A–Z")
+}
+
+enum class YearFilter(val label: String) {
+    ALL("Todos"),
+    Y2026("2026"),
+    Y2025("2025"),
+    Y2024("2024"),
+    CLASSIC("Clásicos")
+}
+
+enum class SearchFilter(val label: String) {
+    ALL("Todo"),
+    MOVIES("Películas"),
+    SERIES("Series / Anime"),
+    LIVE("TV en Vivo")
+}
+
+data class ActivePlayback(
+    val stream: ResolvedStream,
+    val sourceItem: MediaItem? = null,
+    val startPositionMs: Long = 0L,
+    val episodeLabel: String = "",
+    val episodeContentId: String = "",
+    val currentChannelCode: String = "",
+    val currentLiveChannel: LiveChannel? = null,
+    val nextEpisode: EpisodeItem? = null,
+    val sourceDetail: MediaDetail? = null
+)
+
+data class XuperUiState(
+    val profiles: List<UserProfile> = emptyList(),
+    val activeProfile: UserProfile? = null,
+    val profileData: ProfileData = ProfileData(),
+    val selectedTab: NavTab = NavTab.MOVIES,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val rawSections: List<CatalogSection> = emptyList(),
+    val sections: List<CatalogSection> = emptyList(),
+    val catalogSort: CatalogSort = CatalogSort.FEATURED,
+    val yearFilter: YearFilter = YearFilter.ALL,
+    val focusedMediaItem: MediaItem? = null,
+    val liveCategories: List<LiveCategory> = emptyList(),
+    val selectedLiveCategoryId: String = "",
+    val rawLiveChannels: List<LiveChannel> = emptyList(),
+    val liveChannels: List<LiveChannel> = emptyList(),
+    val liveFilterQuery: String = "",
+    val deadChannelCodes: Set<String> = emptySet(),
+    val hideDeadChannels: Boolean = false,
+    val isCheckingSignals: Boolean = false,
+    val lastLiveChannel: LiveChannel? = null,
+    val reminders: List<ChannelReminder> = emptyList(),
+    val triggeredReminder: ChannelReminder? = null,
+    val searchQuery: String = "",
+    val searchResults: List<MediaItem> = emptyList(),
+    val searchLiveResults: List<LiveChannel> = emptyList(),
+    val searchFilter: SearchFilter = SearchFilter.ALL,
+    val activeDetail: MediaDetail? = null,
+    val selectedSeasonNumber: Int = 1,
+    val isDetailLoading: Boolean = false,
+    val activePlayback: ActivePlayback? = null,
+    val pipPlayback: ActivePlayback? = null,
+    val resolvingStream: Boolean = false,
+    val diagnostics: List<ServiceCheckResult> = emptyList(),
+    val isRunningDiagnostics: Boolean = false,
+    val settingsStatus: String? = null,
+    val otaDownloadUrl: String? = null,
+    val otaLatestVersion: String? = null,
+    val otaReleaseNotes: String = "",
+    val otaBannerDismissed: Boolean = false,
+    val otaDownloadProgress: Int? = null,
+    val isCheckingOta: Boolean = false
+)
+
+class XuperViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repo = XuperRepository(application)
+    private val profileStore = ProfileStore(application)
+    private val _uiState = MutableStateFlow(XuperUiState(profiles = profileStore.getProfiles()))
+    val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
+
+    private val catalogCache = HashMap<String, List<CatalogSection>>()
+    private val detailCache = HashMap<String, MediaDetail>()
+    private val liveChannelsCache = HashMap<String, List<LiveChannel>>()
+    private var liveCategoriesCache: List<LiveCategory> = emptyList()
+
+    private var catalogJob: Job? = null
+    private var detailJob: Job? = null
+    private var liveJob: Job? = null
+    private var searchJob: Job? = null
+
+    init {
+        loadCatalog(NavTab.MOVIES.rootKey)
+        startReminderWatcher()
+        checkForUpdates(silent = true)
+    }
+
+    private fun startReminderWatcher() {
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5_000L)
+                val now = System.currentTimeMillis()
+                val due = _uiState.value.reminders.firstOrNull { it.triggerAtMs <= now }
+                if (due != null) {
+                    _uiState.update { s ->
+                        s.copy(
+                            reminders = s.reminders.filterNot { it.id == due.id },
+                            triggeredReminder = due
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun handleExternalSearchQuery(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.isBlank()) return
+        if (_uiState.value.activeProfile == null) {
+            val first = _uiState.value.profiles.firstOrNull() ?: return
+            selectProfile(first)
+        }
+        _uiState.update { it.copy(selectedTab = NavTab.SEARCH, activeDetail = null) }
+        performSearch(q)
+    }
+
+    // --- Profile Management ---
+
+    fun selectProfile(profile: UserProfile) {
+        val data = profileStore.getProfileData(profile.id)
+        TvSoundFx.enabled = data.uiSoundsEnabled
+        XuperColors.applyPreset(AppThemePreset.fromId(data.themePresetId))
+        val initialTab = if (profile.isKids) NavTab.KIDS else NavTab.MOVIES
+        _uiState.update {
+            it.copy(
+                activeProfile = profile,
+                profileData = data,
+                activeDetail = null,
+                activePlayback = null,
+                error = null,
+                settingsStatus = null
+            )
+        }
+        selectTab(initialTab)
+    }
+
+    fun switchProfile() {
+        _uiState.update {
+            it.copy(
+                activeProfile = null,
+                activeDetail = null,
+                activePlayback = null,
+                profiles = profileStore.getProfiles()
+            )
+        }
+    }
+
+    fun createProfile(name: String, colorHex: Long, isKids: Boolean, pin: String = "", avatarStyle: String = "CLASSIC") {
+        val created = profileStore.createProfile(name, colorHex, isKids, pin, avatarStyle)
+        _uiState.update { it.copy(profiles = profileStore.getProfiles()) }
+        selectProfile(created)
+    }
+
+    fun editProfile(profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) {
+        val updated = profileStore.updateProfile(profileId, name, colorHex, isKids, pin, avatarStyle)
+        val refreshedActive = _uiState.value.activeProfile?.let { cur -> updated.firstOrNull { it.id == cur.id } }
+        _uiState.update { it.copy(profiles = updated, activeProfile = refreshedActive) }
+    }
+
+    fun deleteProfile(profileId: String) {
+        val updated = profileStore.deleteProfile(profileId)
+        val curActive = _uiState.value.activeProfile
+        _uiState.update {
+            it.copy(
+                profiles = updated,
+                activeProfile = if (curActive?.id == profileId) null else curActive
+            )
+        }
+    }
+
+    fun updateSubtitlePrefs(size: String? = null, color: String? = null, audioLang: String? = null) {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.setSubtitlePrefs(p.id, size, color, audioLang)
+        _uiState.update {
+            it.copy(
+                profileData = updated,
+                settingsStatus = "Preferencias de subtítulos/audio guardadas"
+            )
+        }
+    }
+
+    fun exportProfilesBackup() {
+        viewModelScope.launch {
+            try {
+                val path = profileStore.exportBackup()
+                _uiState.update { it.copy(settingsStatus = "Respaldo guardado en: $path") }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(settingsStatus = e.message ?: "Error al exportar respaldo") }
+            }
+        }
+    }
+
+    fun importProfilesBackup() {
+        viewModelScope.launch {
+            try {
+                val msg = profileStore.importBackup()
+                val refreshedProfiles = profileStore.getProfiles()
+                val activeId = _uiState.value.activeProfile?.id
+                val active = refreshedProfiles.firstOrNull { it.id == activeId } ?: refreshedProfiles.firstOrNull()
+                val data = active?.let { profileStore.getProfileData(it.id) } ?: ProfileData()
+                _uiState.update {
+                    it.copy(
+                        profiles = refreshedProfiles,
+                        activeProfile = active,
+                        profileData = data,
+                        settingsStatus = msg
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(settingsStatus = e.message ?: "Error al importar respaldo") }
+            }
+        }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isCheckingOta = true, settingsStatus = "Buscando actualizaciones en MAYHEM200/DEATHTV...") }
+            }
+            val result = AndroidTvIntegration.checkOtaUpdate(getApplication())
+            _uiState.update { s ->
+                s.copy(
+                    isCheckingOta = false,
+                    otaDownloadUrl = if (result.hasUpdate) result.downloadUrl else null,
+                    otaLatestVersion = if (result.hasUpdate) result.latestVersion else null,
+                    otaReleaseNotes = if (result.hasUpdate) result.releaseNotes else "",
+                    otaBannerDismissed = if (result.hasUpdate && !silent) false else s.otaBannerDismissed,
+                    settingsStatus = if (!silent) result.message else s.settingsStatus
+                )
+            }
+        }
+    }
+
+    fun dismissOtaBanner() {
+        _uiState.update { it.copy(otaBannerDismissed = true) }
+    }
+
+    fun installOtaUpdate() {
+        val url = _uiState.value.otaDownloadUrl ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingOta = true, otaDownloadProgress = 0, settingsStatus = "Descargando actualización...") }
+            try {
+                val msg = AndroidTvIntegration.downloadAndInstallApk(getApplication(), url) { pct ->
+                    _uiState.update { it.copy(otaDownloadProgress = pct, settingsStatus = "Descargando actualización ($pct%)...") }
+                }
+                _uiState.update { it.copy(isCheckingOta = false, otaDownloadProgress = null, settingsStatus = msg) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isCheckingOta = false, otaDownloadProgress = null, settingsStatus = e.message ?: "Error al descargar APK") }
+            }
+        }
+    }
+
+    fun loadSeason(detail: MediaDetail, season: SeasonItem) {
+        detailJob?.cancel()
+        _uiState.update { it.copy(isDetailLoading = true, selectedSeasonNumber = season.seasonNumber, error = null) }
+        detailJob = viewModelScope.launch {
+            try {
+                val loaded = repo.getSeasonDetail(detail, season)
+                val merged = loaded.copy(
+                    seasons = if (loaded.seasons.isNotEmpty()) loaded.seasons else detail.seasons,
+                    posterUrl = loaded.posterUrl.ifBlank { detail.posterUrl },
+                    backdropUrl = loaded.backdropUrl.ifBlank { detail.backdropUrl }
+                )
+                _uiState.update { state ->
+                    state.copy(activeDetail = merged, isDetailLoading = false, selectedSeasonNumber = season.seasonNumber)
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isDetailLoading = false, error = "No se pudo cargar Temporada ${season.seasonNumber}") }
+            }
+        }
+    }
+
+    fun checkLiveSignals() {
+        val channels = _uiState.value.rawLiveChannels
+        if (channels.isEmpty() || _uiState.value.isCheckingSignals) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingSignals = true) }
+            val dead = EpgAndLiveHelper.findDeadChannels(channels)
+            _uiState.update { s ->
+                val combinedDead = s.deadChannelCodes + dead
+                val filtered = if (s.hideDeadChannels) {
+                    s.rawLiveChannels.filterNot { combinedDead.contains(it.channelCode) }
+                } else s.rawLiveChannels
+                val byQuery = if (s.liveFilterQuery.isBlank()) filtered else {
+                    filtered.filter { it.name.contains(s.liveFilterQuery, ignoreCase = true) }
+                }
+                s.copy(
+                    isCheckingSignals = false,
+                    deadChannelCodes = combinedDead,
+                    liveChannels = byQuery
+                )
+            }
+        }
+    }
+
+    fun toggleHideDeadChannels() {
+        _uiState.update { s ->
+            val nextHide = !s.hideDeadChannels
+            val base = if (nextHide) s.rawLiveChannels.filterNot { s.deadChannelCodes.contains(it.channelCode) } else s.rawLiveChannels
+            val filtered = if (s.liveFilterQuery.isBlank()) base else {
+                base.filter { it.name.contains(s.liveFilterQuery, ignoreCase = true) }
+            }
+            s.copy(hideDeadChannels = nextHide, liveChannels = filtered)
+        }
+    }
+
+    fun addChannelReminder(channel: LiveChannel, minutesFromNow: Int = 5) {
+        val reminder = ChannelReminder(
+            id = "rem_${channel.channelCode}_${System.currentTimeMillis()}",
+            channel = channel,
+            triggerAtMs = System.currentTimeMillis() + minutesFromNow * 60_000L,
+            label = "Recordatorio en ${minutesFromNow}m: ${channel.name}"
+        )
+        _uiState.update { s ->
+            s.copy(reminders = s.reminders.filterNot { it.channel.channelCode == channel.channelCode } + reminder)
+        }
+    }
+
+    fun dismissReminderBanner() {
+        _uiState.update { it.copy(triggeredReminder = null) }
+    }
+
+    fun swapToLastLiveChannel() {
+        val prev = _uiState.value.lastLiveChannel ?: return
+        playLiveChannel(prev)
+    }
+
+    fun updateCurrentProfilePin(pin: String) {
+        val p = _uiState.value.activeProfile ?: return
+        val updatedProfiles = profileStore.updateProfilePin(p.id, pin)
+        val refreshed = updatedProfiles.firstOrNull { it.id == p.id } ?: p
+        _uiState.update {
+            it.copy(
+                profiles = updatedProfiles,
+                activeProfile = refreshed,
+                settingsStatus = if (refreshed.pin.length == 4) "PIN parental guardado" else "PIN parental eliminado"
+            )
+        }
+    }
+
+    fun toggleUiSounds() {
+        val p = _uiState.value.activeProfile ?: return
+        val nextEnabled = !_uiState.value.profileData.uiSoundsEnabled
+        val updated = profileStore.setUiSoundsEnabled(p.id, nextEnabled)
+        TvSoundFx.enabled = nextEnabled
+        _uiState.update {
+            it.copy(
+                profileData = updated,
+                settingsStatus = if (nextEnabled) "Sonidos de interfaz activados" else "Sonidos de interfaz desactivados"
+            )
+        }
+    }
+
+    fun setThemePreset(preset: AppThemePreset) {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.setThemePreset(p.id, preset.id)
+        XuperColors.applyPreset(preset)
+        _uiState.update {
+            it.copy(
+                profileData = updated,
+                settingsStatus = "Tema aplicado: ${preset.label}"
+            )
+        }
+    }
+
+    fun minimizeLiveToPip() {
+        val current = _uiState.value.activePlayback ?: return
+        if (!current.stream.isLive) return
+        _uiState.update { it.copy(activePlayback = null, pipPlayback = current) }
+    }
+
+    fun expandPipToFullScreen() {
+        val pip = _uiState.value.pipPlayback ?: return
+        _uiState.update { it.copy(activePlayback = pip, pipPlayback = null) }
+    }
+
+    fun closePip() {
+        _uiState.update { it.copy(pipPlayback = null) }
+    }
+
+    fun surpriseMe() {
+        val pool = _uiState.value.sections.flatMap { it.items }.distinctBy { it.contentId }
+        if (pool.isNotEmpty()) {
+            val pick = pool.random()
+            openDetail(pick)
+        }
+    }
+
+    fun addCustomM3u(name: String, url: String) {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.addCustomM3u(p.id, name, url)
+        _uiState.update {
+            it.copy(
+                profileData = updated,
+                settingsStatus = "Lista IPTV agregada (disponible en TV en Vivo)"
+            )
+        }
+    }
+
+    fun removeCustomM3u(m3uId: String) {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.removeCustomM3u(p.id, m3uId)
+        liveChannelsCache.remove(m3uId)
+        _uiState.update { it.copy(profileData = updated, settingsStatus = "Lista IPTV eliminada") }
+    }
+
+    fun clearCurrentHistory() {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.clearHistory(p.id)
+        _uiState.update { it.copy(profileData = updated, settingsStatus = "Historial del perfil limpiado") }
+    }
+
+    fun clearCatalogCache() {
+        catalogCache.clear()
+        detailCache.clear()
+        liveChannelsCache.clear()
+        liveCategoriesCache = emptyList()
+        _uiState.update { it.copy(settingsStatus = "Caché de catálogo y canales limpiada") }
+    }
+
+    fun runDiagnostics() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiagnostics = true, settingsStatus = null) }
+            val results = repo.runNetworkDiagnostics()
+            _uiState.update { it.copy(isRunningDiagnostics = false, diagnostics = results) }
+        }
+    }
+
+    fun toggleFavorite(detail: MediaDetail) {
+        val profile = _uiState.value.activeProfile ?: return
+        val item = MediaItem(
+            contentId = detail.contentId,
+            title = detail.title,
+            posterUrl = detail.posterUrl,
+            backdropUrl = detail.backdropUrl,
+            isSeries = detail.isSeries,
+            score = detail.score,
+            year = detail.year,
+            source = detail.source
+        )
+        val updated = profileStore.toggleFavorite(profile.id, item)
+        _uiState.update { it.copy(profileData = updated) }
+    }
+
+    fun isFavorite(contentId: String): Boolean =
+        _uiState.value.profileData.favorites.any { it.contentId == contentId }
+
+    fun getResumePositionMs(contentId: String): Long =
+        _uiState.value.profileData.history.firstOrNull { it.item.contentId == contentId }?.positionMs ?: 0L
+
+    fun toggleFavoriteChannel(channel: LiveChannel) {
+        val profile = _uiState.value.activeProfile ?: return
+        val updated = profileStore.toggleFavoriteChannel(profile.id, channel)
+        _uiState.update { state ->
+            val refreshedChannels = if (state.selectedLiveCategoryId == "fav_channels") {
+                applyLiveFilter(updated.favoriteChannels, state.liveFilterQuery)
+            } else {
+                state.liveChannels
+            }
+            state.copy(profileData = updated, liveChannels = refreshedChannels)
+        }
+    }
+
+    // --- Catalog & Filters ---
+
+    fun onItemFocused(item: MediaItem) {
+        if (_uiState.value.focusedMediaItem?.contentId != item.contentId) {
+            _uiState.update { it.copy(focusedMediaItem = item) }
+        }
+    }
+
+    fun selectTab(tab: NavTab) {
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                error = null,
+                activeDetail = null,
+                isDetailLoading = false,
+                catalogSort = CatalogSort.FEATURED,
+                yearFilter = YearFilter.ALL,
+                settingsStatus = null
+            )
+        }
+        when (tab) {
+            NavTab.LIVE -> loadLiveCategories()
+            NavTab.MY_LIST, NavTab.SEARCH, NavTab.SETTINGS -> Unit
+            else -> loadCatalog(tab.rootKey)
+        }
+    }
+
+    fun setCatalogSort(sort: CatalogSort) {
+        _uiState.update { state ->
+            val filtered = applyCatalogFilters(state.rawSections, sort, state.yearFilter)
+            state.copy(
+                catalogSort = sort,
+                sections = filtered,
+                focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull() ?: state.focusedMediaItem
+            )
+        }
+    }
+
+    fun setYearFilter(filter: YearFilter) {
+        _uiState.update { state ->
+            val filtered = applyCatalogFilters(state.rawSections, state.catalogSort, filter)
+            state.copy(
+                yearFilter = filter,
+                sections = filtered,
+                focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull() ?: state.focusedMediaItem
+            )
+        }
+    }
+
+    private fun applyCatalogFilters(
+        raw: List<CatalogSection>,
+        sort: CatalogSort,
+        yearFilter: YearFilter
+    ): List<CatalogSection> {
+        return raw.mapNotNull { sec ->
+            val byYear = sec.items.filter { item ->
+                val y = item.year.toIntOrNull()
+                when (yearFilter) {
+                    YearFilter.ALL -> true
+                    YearFilter.Y2026 -> y == 2026
+                    YearFilter.Y2025 -> y == 2025
+                    YearFilter.Y2024 -> y == 2024
+                    YearFilter.CLASSIC -> y != null && y < 2024
+                }
+            }
+            val sorted = when (sort) {
+                CatalogSort.FEATURED -> byYear
+                CatalogSort.TOP_RATED -> byYear.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }
+                CatalogSort.NEWEST -> byYear.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+                CatalogSort.ALPHA -> byYear.sortedBy { it.title.lowercase() }
+            }
+            if (sorted.isEmpty()) null else CatalogSection(sec.title, sorted)
+        }
+    }
+
+    fun loadCatalog(rootKey: String, forceRefresh: Boolean = false) {
+        catalogJob?.cancel()
+        val cached = catalogCache[rootKey]
+        if (!forceRefresh && !cached.isNullOrEmpty()) {
+            _uiState.update { state ->
+                val filtered = applyCatalogFilters(cached, state.catalogSort, state.yearFilter)
+                state.copy(
+                    isLoading = false,
+                    rawSections = cached,
+                    sections = filtered,
+                    focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull(),
+                    error = null
+                )
+            }
+            return
+        }
+        catalogJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null, rawSections = emptyList(), sections = emptyList()) }
+            try {
+                val sections = repo.getHome(rootKey)
+                if (sections.isNotEmpty()) {
+                    catalogCache[rootKey] = sections
+                    if (rootKey == "movies") {
+                        AndroidTvIntegration.syncHomeChannel(
+                            getApplication(),
+                            sections.flatMap { it.items }.take(12)
+                        )
+                    }
+                }
+                _uiState.update { state ->
+                    val filtered = applyCatalogFilters(sections, state.catalogSort, state.yearFilter)
+                    state.copy(
+                        isLoading = false,
+                        rawSections = sections,
+                        sections = filtered,
+                        focusedMediaItem = filtered.firstOrNull()?.items?.firstOrNull(),
+                        error = if (sections.isEmpty()) "No se encontró contenido disponible" else null
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false, error = e.message ?: "Error cargando catálogo") }
+            }
+        }
+    }
+
+    // --- Live TV + Custom M3U ---
+
+    private fun buildLiveCategoryList(remote: List<LiveCategory>): List<LiveCategory> {
+        val favCat = LiveCategory("fav_channels", "★ Favoritos")
+        val customCats = _uiState.value.profileData.customM3uSources.map { LiveCategory(it.id, "IPTV: ${it.name}") }
+        return listOf(favCat) + customCats + remote
+    }
+
+    private fun loadLiveCategories() {
+        liveJob?.cancel()
+        if (liveCategoriesCache.isNotEmpty()) {
+            val allCats = buildLiveCategoryList(liveCategoriesCache)
+            val currentId = _uiState.value.selectedLiveCategoryId.takeIf { id -> allCats.any { it.id == id } }
+                ?: liveCategoriesCache.first().id
+            _uiState.update { it.copy(liveCategories = allCats, selectedLiveCategoryId = currentId) }
+            loadLiveChannels(currentId)
+            return
+        }
+        liveJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            try {
+                val cats = repo.getLiveCategories()
+                liveCategoriesCache = cats
+                val allCats = buildLiveCategoryList(cats)
+                val firstId = cats.firstOrNull()?.id ?: allCats.first().id
+                _uiState.update { it.copy(liveCategories = allCats, selectedLiveCategoryId = firstId) }
+                loadLiveChannels(firstId)
+            } catch (e: Exception) {
+                val fallbackCats = buildLiveCategoryList(emptyList())
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        liveCategories = fallbackCats,
+                        error = e.message ?: "Error cargando categorías"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectLiveCategory(categoryId: String) {
+        _uiState.update { it.copy(selectedLiveCategoryId = categoryId, liveFilterQuery = "") }
+        loadLiveChannels(categoryId)
+    }
+
+    fun updateLiveFilterQuery(q: String) {
+        _uiState.update { state ->
+            state.copy(
+                liveFilterQuery = q,
+                liveChannels = applyLiveFilter(state.rawLiveChannels, q)
+            )
+        }
+    }
+
+    private fun applyLiveFilter(channels: List<LiveChannel>, query: String): List<LiveChannel> {
+        val clean = query.trim()
+        if (clean.isBlank()) return channels
+        return channels.filter {
+            it.name.contains(clean, ignoreCase = true) ||
+                it.categoryName.contains(clean, ignoreCase = true)
+        }
+    }
+
+    private fun loadLiveChannels(categoryId: String) {
+        liveJob?.cancel()
+        if (categoryId == "fav_channels") {
+            val favs = _uiState.value.profileData.favoriteChannels
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = false,
+                    rawLiveChannels = favs,
+                    liveChannels = applyLiveFilter(favs, state.liveFilterQuery),
+                    error = if (favs.isEmpty()) "Aún no tienes canales favoritos en este perfil" else null
+                )
+            }
+            return
+        }
+
+        val customM3u = _uiState.value.profileData.customM3uSources.firstOrNull { it.id == categoryId }
+        val cached = liveChannelsCache[categoryId]
+        if (!cached.isNullOrEmpty()) {
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = false,
+                    rawLiveChannels = cached,
+                    liveChannels = applyLiveFilter(cached, state.liveFilterQuery),
+                    error = null
+                )
+            }
+            return
+        }
+
+        liveJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            try {
+                val channels = if (customM3u != null) {
+                    repo.getCustomM3uChannels(customM3u.url)
+                } else {
+                    repo.getLiveChannels(categoryId)
+                }
+                if (channels.isNotEmpty()) {
+                    liveChannelsCache[categoryId] = channels
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        rawLiveChannels = channels,
+                        liveChannels = applyLiveFilter(channels, state.liveFilterQuery),
+                        error = if (channels.isEmpty()) "Sin canales en esta categoría" else null
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false, error = e.message ?: "Error cargando canales") }
+            }
+        }
+    }
+
+    // --- Search ---
+
+    fun updateSearchQuery(q: String) {
+        _uiState.update { it.copy(searchQuery = q, error = null) }
+        searchJob?.cancel()
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(isLoading = false, searchResults = emptyList(), searchLiveResults = emptyList(), error = null) }
+            return
+        }
+        if (trimmed.length >= 2) {
+            searchJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(450L)
+                executeSearch(trimmed, saveToHistory = false)
+            }
+        }
+    }
+
+    fun setSearchFilter(filter: SearchFilter) {
+        _uiState.update { it.copy(searchFilter = filter) }
+    }
+
+    fun performSearch(overrideQuery: String? = null) {
+        val q = (overrideQuery ?: _uiState.value.searchQuery).trim()
+        if (q.isBlank()) return
+        searchJob?.cancel()
+        if (overrideQuery != null) {
+            _uiState.update { it.copy(searchQuery = q) }
+        }
+        searchJob = viewModelScope.launch {
+            executeSearch(q, saveToHistory = true)
+        }
+    }
+
+    private suspend fun executeSearch(q: String, saveToHistory: Boolean) {
+        if (saveToHistory) {
+            _uiState.value.activeProfile?.let { p ->
+                val updated = profileStore.addRecentSearch(p.id, q)
+                _uiState.update { it.copy(profileData = updated) }
+            }
+        }
+        _uiState.update { it.copy(isLoading = true, error = null) }
+        try {
+            val vodResults = repo.search(q)
+            val liveResults = repo.searchLiveChannels(q)
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    searchResults = vodResults,
+                    searchLiveResults = liveResults,
+                    error = if (vodResults.isEmpty() && liveResults.isEmpty()) "Sin resultados para \"$q\"" else null
+                )
+            }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(isLoading = false, error = "No se pudo completar la búsqueda. Verifica tu conexión.") }
+        }
+    }
+
+    // --- Optimistic Detail & Playback ---
+
+    fun openDetail(item: MediaItem) {
+        detailJob?.cancel()
+        val cached = detailCache[item.contentId]
+        if (cached != null) {
+            _uiState.update {
+                it.copy(activeDetail = cached, isDetailLoading = false, error = null)
+            }
+            return
+        }
+
+        val optimisticDetail = MediaDetail(
+            contentId = item.contentId,
+            title = item.title,
+            posterUrl = item.posterUrl,
+            backdropUrl = item.backdropUrl.ifBlank { item.posterUrl },
+            description = "",
+            score = item.score,
+            year = item.year,
+            duration = "",
+            genres = "",
+            cast = "",
+            isSeries = item.isSeries,
+            episodes = emptyList(),
+            seasons = emptyList(),
+            source = item.source
+        )
+        _uiState.update {
+            it.copy(activeDetail = optimisticDetail, isDetailLoading = true, error = null)
+        }
+
+        detailJob = viewModelScope.launch {
+            try {
+                val fullDetail = repo.getDetail(item)
+                detailCache[item.contentId] = fullDetail
+                _uiState.update { state ->
+                    if (state.activeDetail?.contentId == item.contentId) {
+                        state.copy(activeDetail = fullDetail, isDetailLoading = false)
+                    } else {
+                        state
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    if (state.activeDetail?.contentId == item.contentId) {
+                        state.copy(isDetailLoading = false, error = e.message)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeDetail() {
+        detailJob?.cancel()
+        _uiState.update { it.copy(activeDetail = null, isDetailLoading = false, error = null) }
+    }
+
+    fun playMovie(detail: MediaDetail, resumeFromHistory: Boolean = true) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(resolvingStream = true, error = null) }
+            try {
+                val firstEp = detail.episodes.firstOrNull()
+                val secondEp = detail.episodes.getOrNull(1)
+                val epId = firstEp?.contentId ?: detail.contentId
+                val stream = repo.resolveVod(
+                    contentId = epId,
+                    seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
+                    title = detail.title,
+                    source = detail.source,
+                    episodeNumber = firstEp?.number ?: 1
+                )
+                val sourceItem = MediaItem(
+                    contentId = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    backdropUrl = detail.backdropUrl,
+                    isSeries = detail.isSeries,
+                    score = detail.score,
+                    year = detail.year,
+                    source = detail.source
+                )
+                val resumeMs = if (resumeFromHistory) getResumePositionMs(detail.contentId) else 0L
+                _uiState.update {
+                    it.copy(
+                        resolvingStream = false,
+                        activePlayback = ActivePlayback(
+                            stream = stream,
+                            sourceItem = sourceItem,
+                            startPositionMs = resumeMs,
+                            episodeLabel = firstEp?.let { e -> "E${e.number}" }.orEmpty(),
+                            episodeContentId = firstEp?.contentId.orEmpty(),
+                            nextEpisode = secondEp,
+                            sourceDetail = detail
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "No se pudo reproducir") }
+            }
+        }
+    }
+
+    fun playEpisode(detail: MediaDetail, episode: EpisodeItem) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(resolvingStream = true, error = null) }
+            try {
+                val epIdx = detail.episodes.indexOfFirst { it.contentId == episode.contentId }
+                val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
+                val stream = repo.resolveVod(
+                    contentId = episode.contentId,
+                    seriesContentId = detail.contentId,
+                    title = "${detail.title} - E${episode.number}",
+                    source = detail.source,
+                    episodeNumber = episode.number
+                )
+                val sourceItem = MediaItem(
+                    contentId = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    backdropUrl = detail.backdropUrl,
+                    isSeries = true,
+                    score = detail.score,
+                    year = detail.year,
+                    source = detail.source
+                )
+                _uiState.update {
+                    it.copy(
+                        resolvingStream = false,
+                        activePlayback = ActivePlayback(
+                            stream = stream,
+                            sourceItem = sourceItem,
+                            startPositionMs = 0L,
+                            episodeLabel = "E${episode.number}",
+                            episodeContentId = episode.contentId,
+                            nextEpisode = nextEp,
+                            sourceDetail = detail
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "No se pudo reproducir episodio") }
+            }
+        }
+    }
+
+    fun playLiveChannel(channel: LiveChannel) {
+        viewModelScope.launch {
+            val previousChannel = _uiState.value.activePlayback?.currentLiveChannel
+            _uiState.update { it.copy(resolvingStream = true, error = null, triggeredReminder = null) }
+            try {
+                val stream = repo.resolveLive(channel)
+                _uiState.update {
+                    it.copy(
+                        resolvingStream = false,
+                        lastLiveChannel = if (previousChannel != null && previousChannel.channelCode != channel.channelCode) {
+                            previousChannel
+                        } else it.lastLiveChannel,
+                        activePlayback = ActivePlayback(
+                            stream = stream,
+                            currentChannelCode = channel.channelCode,
+                            currentLiveChannel = channel
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "Canal no disponible") }
+            }
+        }
+    }
+
+    fun closePlayer(positionMs: Long = 0L, durationMs: Long = 0L) {
+        val current = _uiState.value.activePlayback
+        val profile = _uiState.value.activeProfile
+        if (current?.sourceItem != null && profile != null && !current.stream.isLive) {
+            var updated = profileStore.recordWatchProgress(
+                profileId = profile.id,
+                item = current.sourceItem,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                episodeLabel = current.episodeLabel
+            )
+            // Mark episode watched if played > 70% or > 30s
+            val epId = current.episodeContentId
+            if (epId.isNotBlank() && (positionMs > 30_000L || (durationMs > 0L && positionMs.toFloat() / durationMs > 0.7f))) {
+                updated = profileStore.markEpisodeWatched(profile.id, epId)
+            }
+            _uiState.update { it.copy(profileData = updated, activePlayback = null) }
+        } else {
+            _uiState.update { it.copy(activePlayback = null) }
+        }
+    }
+}

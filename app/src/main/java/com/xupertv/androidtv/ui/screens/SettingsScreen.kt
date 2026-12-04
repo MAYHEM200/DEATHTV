@@ -1,0 +1,417 @@
+package com.xupertv.androidtv.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xupertv.androidtv.data.profile.ProfileData
+import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.data.repository.ServiceCheckResult
+import com.xupertv.androidtv.ui.theme.AppThemePreset
+import com.xupertv.androidtv.ui.theme.XuperColors
+
+@Composable
+fun SettingsScreen(
+    activeProfile: UserProfile?,
+    profileData: ProfileData,
+    diagnostics: List<ServiceCheckResult>,
+    isRunningDiagnostics: Boolean,
+    statusMessage: String?,
+    otaDownloadUrl: String? = null,
+    isCheckingOta: Boolean = false,
+    firstFocusRequester: FocusRequester,
+    onSelectTheme: (AppThemePreset) -> Unit,
+    onToggleUiSounds: () -> Unit,
+    onUpdateSubtitlePrefs: (size: String?, color: String?, audioLang: String?) -> Unit = { _, _, _ -> },
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onSavePin: (String) -> Unit,
+    onAddM3u: (name: String, url: String) -> Unit,
+    onRemoveM3u: (String) -> Unit,
+    onRunDiagnostics: () -> Unit,
+    onClearHistory: () -> Unit,
+    onClearCache: () -> Unit
+) {
+    var m3uName by remember { mutableStateOf("") }
+    var m3uUrl by remember { mutableStateOf("") }
+    var pinInput by remember(activeProfile?.id) { mutableStateOf(activeProfile?.pin.orEmpty()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 36.dp)
+    ) {
+        item {
+            Text("Ajustes y Diagnóstico", color = XuperColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            if (!statusMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(statusMessage, color = XuperColors.GoldHighlight, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // 1. Theme Selector per Profile
+        item {
+            SettingsCard("Tema visual del perfil") {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppThemePreset.entries.forEachIndexed { idx, preset ->
+                        val selected = preset.id.equals(profileData.themePresetId, ignoreCase = true)
+                        Button(
+                            onClick = { onSelectTheme(preset) },
+                            modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                            border = BorderStroke(if (selected) 2.5.dp else 1.dp, if (selected) Color.White else preset.deep),
+                            colors = ButtonDefaults.buttonColors(containerColor = preset.primary)
+                        ) {
+                            Text(
+                                text = if (selected) "✓ ${preset.label}" else preset.label,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. UI Sound & Maintenance
+        item {
+            SettingsCard("Experiencia y Mantenimiento") {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onToggleUiSounds,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (profileData.uiSoundsEnabled) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (profileData.uiSoundsEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (profileData.uiSoundsEnabled) "Sonidos TV: ON" else "Sonidos TV: OFF",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Button(
+                        onClick = onClearHistory,
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                    ) { Text("Limpiar historial", color = Color.White) }
+                    Button(
+                        onClick = onClearCache,
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                    ) { Text("Limpiar caché", color = Color.White) }
+                }
+            }
+        }
+
+        // 2. Parental PIN
+        if (activeProfile != null) {
+            item {
+                SettingsCard("Seguridad y PIN Parental (${activeProfile.name})") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(4) },
+                            singleLine = true,
+                            placeholder = { Text("4 dígitos (vacío = sin PIN)", color = XuperColors.TextMuted) },
+                            modifier = Modifier.width(280.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = XuperColors.TextPrimary,
+                                unfocusedTextColor = XuperColors.TextPrimary,
+                                focusedBorderColor = XuperColors.GoldPrimary,
+                                unfocusedBorderColor = XuperColors.BorderSubtle
+                            )
+                        )
+                        Button(
+                            onClick = { onSavePin(pinInput) },
+                            colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = Color.White)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Guardar PIN", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Custom IPTV M3U Lists
+        item {
+            SettingsCard("Listas IPTV M3U personalizadas") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = m3uName,
+                        onValueChange = { m3uName = it },
+                        singleLine = true,
+                        placeholder = { Text("Nombre", color = XuperColors.TextMuted) },
+                        modifier = Modifier.width(180.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = XuperColors.GoldPrimary,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    OutlinedTextField(
+                        value = m3uUrl,
+                        onValueChange = { m3uUrl = it },
+                        singleLine = true,
+                        placeholder = { Text("https://.../lista.m3u", color = XuperColors.TextMuted) },
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = XuperColors.GoldPrimary,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            if (m3uUrl.isNotBlank()) {
+                                onAddM3u(m3uName, m3uUrl)
+                                m3uName = ""
+                                m3uUrl = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Agregar", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (profileData.customM3uSources.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    profileData.customM3uSources.forEach { src ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .background(XuperColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(src.name, color = XuperColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(src.url, color = XuperColors.TextMuted, fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = { onRemoveM3u(src.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldBadgeBg)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = XuperColors.GoldHighlight)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Network & Server Diagnostics
+        item {
+            SettingsCard("Diagnóstico de Red y Servidores") {
+                Button(
+                    onClick = onRunDiagnostics,
+                    colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                ) {
+                    Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ejecutar diagnóstico ahora", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+
+                if (isRunningDiagnostics) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = XuperColors.GoldPrimary)
+                        Text("Probando conectividad con servidores...", color = XuperColors.TextSecondary, fontSize = 14.sp)
+                    }
+                } else if (diagnostics.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    diagnostics.forEach { res ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .background(XuperColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (res.ok) Color(0xFF10B981) else Color(0xFFEF4444))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(res.name, color = XuperColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(res.detail, color = if (res.ok) Color(0xFF6EE7B7) else Color(0xFFFCA5A5), fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtitles & Default Audio Preferences
+        item {
+            SettingsCard(title = "Subtítulos y Audio por Defecto") {
+                Text("Tamaño de subtítulos", color = XuperColors.TextSecondary, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("SMALL" to "Pequeño", "MEDIUM" to "Mediano", "LARGE" to "Grande").forEach { (id, label) ->
+                        val sel = profileData.subtitleSize == id
+                        Button(
+                            onClick = { onUpdateSubtitlePrefs(id, null, null) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
+                            )
+                        ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
+                    }
+                }
+                Text("Color de subtítulos", color = XuperColors.TextSecondary, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("WHITE" to "Blanco Clásico", "YELLOW" to "Amarillo Cine").forEach { (id, label) ->
+                        val sel = profileData.subtitleColor == id
+                        Button(
+                            onClick = { onUpdateSubtitlePrefs(null, id, null) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
+                            )
+                        ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
+                    }
+                }
+                Text("Idioma de audio preferido", color = XuperColors.TextSecondary, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("es" to "Español / Latino", "en" to "Inglés", "orig" to "Original").forEach { (id, label) ->
+                        val sel = profileData.preferredAudioLang == id
+                        Button(
+                            onClick = { onUpdateSubtitlePrefs(null, null, id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
+                            )
+                        ) { Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium) }
+                    }
+                }
+            }
+        }
+
+        // Backup & Sync JSON
+        item {
+            SettingsCard(title = "Respaldo de Perfiles, Mi Lista y Listas M3U (JSON)") {
+                Text(
+                    "Exporta tus perfiles, historial, favoritos y canales M3U a DEATH-TV-backup.json o restáuralos en otro TV Box.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = onExportBackup,
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                    ) { Text("Exportar respaldo", color = Color.White, fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = onImportBackup,
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                    ) { Text("Importar respaldo", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+
+        // OTA App Updater
+        item {
+            SettingsCard(title = "Actualizaciones de DEATH TV (OTA)") {
+                Text(
+                    "Comprueba si hay una nueva versión disponible para descargar e instalar directamente en el televisor.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = onCheckUpdates,
+                        enabled = !isCheckingOta,
+                        colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
+                    ) { Text(if (isCheckingOta) "Comprobando..." else "Buscar actualizaciones", color = Color.White, fontWeight = FontWeight.Bold) }
+                    if (!otaDownloadUrl.isNullOrBlank()) {
+                        Button(
+                            onClick = onInstallUpdate,
+                            enabled = !isCheckingOta,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                        ) { Text("Descargar e instalar", color = Color.White, fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = XuperColors.SurfaceCard,
+        border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(title, color = XuperColors.GoldHighlight, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}

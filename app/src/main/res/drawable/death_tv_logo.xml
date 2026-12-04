@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crimson shield/badge silhouette -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M24,22 L54,22 C73,22 86,35 86,54 C86,73 73,86 54,86 L24,86 Z" />
+    <!-- Inner dark cutout forming bold stylized 'D' + play triangle -->
+    <path
+        android:fillColor="#0B0B0F"
+        android:pathData="M37,35 L53,35 C65,35 72,43 72,54 C72,65 65,73 53,73 L37,73 Z" />
+    <!-- Play icon inside the D -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,43 L64,54 L45,65 Z" />
+</vector>

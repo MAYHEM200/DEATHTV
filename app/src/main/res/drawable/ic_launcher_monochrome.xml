@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cinema frame + play glyph strictly inside 66dp safe zone [26..82] -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M34,32 C30.7,32 28,34.7 28,38 L28,70 C28,73.3 30.7,76 34,76 L74,76 C77.3,76 80,73.3 80,70 L80,38 C80,34.7 77.3,32 74,32 Z M32,38 L37,38 L37,43 L32,43 Z M32,48 L37,48 L37,53 L32,53 Z M32,58 L37,58 L37,63 L32,63 Z M32,68 L37,68 L37,72 L32,72 Z M71,38 L76,38 L76,43 L71,43 Z M71,48 L76,48 L76,53 L71,53 Z M71,58 L76,58 L76,63 L71,63 Z M71,68 L76,68 L76,72 L71,72 Z M47,44 L65,54 L47,64 Z" />
+</vector>
