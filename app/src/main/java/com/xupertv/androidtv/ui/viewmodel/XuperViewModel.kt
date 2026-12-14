@@ -9,6 +9,8 @@ import com.xupertv.androidtv.data.ai.SmartMood
 import com.xupertv.androidtv.data.download.DownloadStatus
 import com.xupertv.androidtv.data.download.OfflineDownloadEntry
 import com.xupertv.androidtv.data.download.OfflineDownloadManager
+import com.xupertv.androidtv.data.jam.JamRoomState
+import com.xupertv.androidtv.data.jam.JamSessionManager
 import com.xupertv.androidtv.data.live.ChannelReminder
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.CatalogSection
@@ -45,6 +47,7 @@ enum class NavTab(val label: String, val rootKey: String) {
     ANIME("Anime", "anime"),
     KIDS("Infantil", "kids"),
     LIVE("TV en Vivo", "live"),
+    JAM("Jam", "jam"),
     MY_LIST("Mi Lista", "mylist"),
     SEARCH("Buscar", "search"),
     SETTINGS("Ajustes", "settings")
@@ -138,7 +141,10 @@ data class XuperUiState(
     val isSyncingCloud: Boolean = false,
     val lanSyncAddress: String? = null,
     val heroPreviewStream: ResolvedStream? = null,
-    val heroPreviewContentId: String? = null
+    val heroPreviewContentId: String? = null,
+    val jamRoom: JamRoomState? = null,
+    val isJoiningJam: Boolean = false,
+    val jamError: String? = null
 )
 
 class XuperViewModel(application: Application) : AndroidViewModel(application) {
@@ -147,6 +153,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val profileStore = ProfileStore(application)
     private val cloudSyncManager = CloudSyncManager(profileStore)
     private val downloadManager = OfflineDownloadManager(application)
+    private val jamManager = JamSessionManager()
     private val _uiState = MutableStateFlow(
         XuperUiState(
             profiles = profileStore.getProfiles(),
@@ -179,6 +186,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(downloads = list) }
             }
         }
+        viewModelScope.launch {
+            jamManager.roomState.collect { room ->
+                val prev = _uiState.value.jamRoom
+                _uiState.update { it.copy(jamRoom = room) }
+                // If guest and host switched episode, automatically switch guest to new episode
+                if (room != null && !room.isHost && prev != null &&
+                    room.episodeContentId.isNotBlank() &&
+                    room.episodeContentId != prev.episodeContentId &&
+                    _uiState.value.activePlayback != null
+                ) {
+                    syncGuestToHostEpisode(room)
+                }
+            }
+        }
         if (profileStore.getCloudSyncConfig().githubToken.isNotBlank()) {
             syncCloudNow(silent = true)
         }
@@ -186,6 +207,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         cloudSyncManager.stopLanSyncServer()
+        jamManager.leaveRoom()
         super.onCleared()
     }
 
@@ -1166,6 +1188,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+                if (_uiState.value.jamRoom?.isHost == true) {
+                    jamManager.pushHostEpisodeChange(
+                        episodeContentId = episode.contentId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = episode.number,
+                        episodeTitle = episode.title
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "No se pudo reproducir episodio") }
             }
@@ -1247,6 +1277,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _uiState.update { it.copy(activePlayback = null) }
         }
+        jamManager.leaveRoom()
     }
 
     // --- v4.2 Feature 1: Cloud Sync (GitHub Gist) & Wi-Fi LAN Sync ---
@@ -1501,5 +1532,170 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         performSearch(clean)
+    }
+
+    // --- v4.3: Modo Jam (Watch Party tipo Rave con Firebase Realtime DB) ---
+
+    fun createJamFromDetail(detail: MediaDetail, episode: EpisodeItem? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(resolvingStream = true, error = null, jamError = null) }
+            try {
+                val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
+                val targetEp = episode ?: if (detail.isSeries) detail.episodes.firstOrNull() else null
+                val epIdx = if (targetEp != null) detail.episodes.indexOfFirst { it.contentId == targetEp.contentId } else -1
+                val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
+
+                val stream = repo.resolveVod(
+                    contentId = targetEp?.contentId ?: detail.contentId,
+                    seriesContentId = detail.contentId,
+                    title = if (targetEp != null) "${detail.title} • T${seasonNum}:E${targetEp.number}" else detail.title,
+                    source = detail.source,
+                    episodeNumber = targetEp?.number ?: 1
+                )
+
+                val hostName = _uiState.value.activeProfile?.name ?: "Death"
+                val roomRes = jamManager.createRoom(
+                    hostName = hostName,
+                    contentId = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    backdropUrl = detail.backdropUrl,
+                    isSeries = detail.isSeries,
+                    source = detail.source,
+                    episodeContentId = targetEp?.contentId.orEmpty(),
+                    seasonNumber = seasonNum,
+                    episodeNumber = targetEp?.number ?: 0,
+                    episodeTitle = targetEp?.title.orEmpty(),
+                    startPositionMs = 0L
+                )
+
+                roomRes.onFailure { err ->
+                    _uiState.update { it.copy(resolvingStream = false, error = "No se pudo crear sala Jam: ${err.message}") }
+                    return@launch
+                }
+
+                val sourceItem = MediaItem(
+                    contentId = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    backdropUrl = detail.backdropUrl,
+                    isSeries = detail.isSeries,
+                    score = detail.score,
+                    year = detail.year,
+                    source = detail.source
+                )
+                _uiState.update {
+                    it.copy(
+                        resolvingStream = false,
+                        activePlayback = ActivePlayback(
+                            stream = stream,
+                            sourceItem = sourceItem,
+                            startPositionMs = 0L,
+                            episodeLabel = targetEp?.let { e -> "T${seasonNum}:E${e.number}" }.orEmpty(),
+                            episodeContentId = targetEp?.contentId.orEmpty(),
+                            seasonNumber = seasonNum,
+                            episodeNumber = targetEp?.number ?: 0,
+                            episodeTitle = targetEp?.title.orEmpty(),
+                            nextEpisode = nextEp,
+                            sourceDetail = detail
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(resolvingStream = false, error = "Error creando Jam: ${e.message}") }
+            }
+        }
+    }
+
+    fun joinJamRoom(rawCode: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isJoiningJam = true, jamError = null) }
+            val userName = _uiState.value.activeProfile?.name ?: "Amigo"
+            val res = jamManager.joinRoom(rawCode, userName)
+            val room = res.getOrElse { err ->
+                _uiState.update { it.copy(isJoiningJam = false, jamError = err.message ?: "No se pudo unir a la sala") }
+                return@launch
+            }
+
+            try {
+                val stream = repo.resolveVod(
+                    contentId = room.episodeContentId.ifBlank { room.contentId },
+                    seriesContentId = room.contentId,
+                    title = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title,
+                    source = room.source,
+                    episodeNumber = room.episodeNumber.coerceAtLeast(1)
+                )
+                val elapsed = if (room.isPlaying) (System.currentTimeMillis() - room.updatedAt).coerceIn(0L, 15_000L) else 0L
+                val startPos = (room.positionMs + elapsed).coerceAtLeast(0L)
+                val sourceItem = MediaItem(
+                    contentId = room.contentId,
+                    title = room.title,
+                    posterUrl = room.posterUrl,
+                    backdropUrl = room.backdropUrl,
+                    isSeries = room.isSeries,
+                    source = room.source
+                )
+                _uiState.update {
+                    it.copy(
+                        isJoiningJam = false,
+                        jamError = null,
+                        activePlayback = ActivePlayback(
+                            stream = stream,
+                            sourceItem = sourceItem,
+                            startPositionMs = startPos,
+                            episodeLabel = if (room.episodeNumber > 0) "T${room.seasonNumber}:E${room.episodeNumber}" else "",
+                            episodeContentId = room.episodeContentId,
+                            seasonNumber = room.seasonNumber,
+                            episodeNumber = room.episodeNumber,
+                            episodeTitle = room.episodeTitle
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                jamManager.leaveRoom()
+                _uiState.update { it.copy(isJoiningJam = false, jamError = "No se pudo cargar el video de la sala: ${e.message}") }
+            }
+        }
+    }
+
+    private fun syncGuestToHostEpisode(room: JamRoomState) {
+        viewModelScope.launch {
+            try {
+                val stream = repo.resolveVod(
+                    contentId = room.episodeContentId.ifBlank { room.contentId },
+                    seriesContentId = room.contentId,
+                    title = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title,
+                    source = room.source,
+                    episodeNumber = room.episodeNumber.coerceAtLeast(1)
+                )
+                _uiState.update { s ->
+                    val prevPb = s.activePlayback ?: return@update s
+                    s.copy(
+                        activePlayback = prevPb.copy(
+                            stream = stream,
+                            startPositionMs = room.positionMs,
+                            episodeLabel = if (room.episodeNumber > 0) "T${room.seasonNumber}:E${room.episodeNumber}" else "",
+                            episodeContentId = room.episodeContentId,
+                            seasonNumber = room.seasonNumber,
+                            episodeNumber = room.episodeNumber,
+                            episodeTitle = room.episodeTitle
+                        )
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun pushJamHostState(isPlaying: Boolean, positionMs: Long, speed: Float, force: Boolean = false) {
+        jamManager.pushHostPlaybackState(isPlaying, positionMs, speed, force)
+    }
+
+    fun sendJamChat(text: String, isReaction: Boolean = false) {
+        val sender = _uiState.value.activeProfile?.name ?: "Death"
+        jamManager.sendChatMessage(sender, text, isReaction)
+    }
+
+    fun leaveJamRoom() {
+        jamManager.leaveRoom()
     }
 }

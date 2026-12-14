@@ -63,6 +63,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -111,6 +113,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.xupertv.androidtv.data.jam.JamRoomState
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.EpisodeItem
 import com.xupertv.androidtv.data.model.LiveChannel
@@ -153,6 +156,9 @@ fun TvPlayerScreen(
     onSwapLastChannel: (() -> Unit)? = null,
     onMinimizePip: (() -> Unit)? = null,
     onSaveProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null,
+    jamRoom: JamRoomState? = null,
+    onJamHostSync: ((isPlaying: Boolean, positionMs: Long, speed: Float, force: Boolean) -> Unit)? = null,
+    onJamSendChat: ((text: String, isReaction: Boolean) -> Unit)? = null,
     onBack: (positionMs: Long, durationMs: Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -269,10 +275,14 @@ fun TvPlayerScreen(
 
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var showXRayPanel by remember { mutableStateOf(false) }
+    var showJamChat by remember { mutableStateOf(false) }
+    var floatingJamBanner by remember { mutableStateOf<String?>(null) }
+    var lastSeenJamMsgId by remember { mutableStateOf("") }
     var nextEpPrefetched by remember(stream.url) { mutableStateOf(false) }
 
     BackHandler {
         when {
+            showJamChat -> showJamChat = false
             showEpisodesDrawer -> showEpisodesDrawer = false
             showXRayPanel -> showXRayPanel = false
             showChannelDrawer -> showChannelDrawer = false
@@ -489,10 +499,57 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, showEpisodesDrawer, showXRayPanel, overlayInteractionTick) {
-        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel && !showEpisodesDrawer && !showXRayPanel) {
+    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, showEpisodesDrawer, showXRayPanel, showJamChat, overlayInteractionTick) {
+        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel && !showEpisodesDrawer && !showXRayPanel && !showJamChat) {
             delay(5500L)
             showOverlay = false
+        }
+    }
+
+    // Jam Host periodic & immediate sync heartbeat
+    LaunchedEffect(jamRoom?.code, jamRoom?.isHost, isPlaying, speedIndex) {
+        if (jamRoom != null && jamRoom.isHost) {
+            onJamHostSync?.invoke(isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], true)
+            while (true) {
+                delay(2_500L)
+                onJamHostSync?.invoke(exoPlayer.isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], false)
+            }
+        }
+    }
+
+    // Jam Guest automatic sync to Host (Play/Pause + Drift correction > 2.4s)
+    LaunchedEffect(jamRoom?.updatedAt, jamRoom?.isPlaying, jamRoom?.positionMs, jamRoom?.playbackSpeed) {
+        if (jamRoom != null && !jamRoom.isHost) {
+            if (exoPlayer.playWhenReady != jamRoom.isPlaying) {
+                exoPlayer.playWhenReady = jamRoom.isPlaying
+                floatingJamBanner = "🎉 ${jamRoom.hostName} ${if (jamRoom.isPlaying) "reanudó ▶" else "pausó ⏸"}"
+            }
+            val elapsed = if (jamRoom.isPlaying) (System.currentTimeMillis() - jamRoom.updatedAt).coerceIn(0L, 12_000L) else 0L
+            val targetPos = (jamRoom.positionMs + elapsed).coerceAtLeast(0L)
+            if (kotlin.math.abs(exoPlayer.currentPosition - targetPos) > 2_400L) {
+                exoPlayer.seekTo(targetPos)
+                floatingJamBanner = "🔄 Sincronizado con ${jamRoom.hostName}"
+            }
+        }
+    }
+
+    // Jam Live floating chat/reaction toast
+    LaunchedEffect(jamRoom?.messages?.lastOrNull()?.id) {
+        val last = jamRoom?.messages?.lastOrNull() ?: return@LaunchedEffect
+        if (last.id != lastSeenJamMsgId && last.timestamp > System.currentTimeMillis() - 15_000L) {
+            lastSeenJamMsgId = last.id
+            floatingJamBanner = if (last.isReaction) {
+                "${last.text}  ${last.sender}"
+            } else {
+                "💬 ${last.sender}: ${last.text}"
+            }
+        }
+    }
+
+    LaunchedEffect(floatingJamBanner) {
+        if (floatingJamBanner != null) {
+            delay(3_500L)
+            floatingJamBanner = null
         }
     }
 
@@ -1005,6 +1062,42 @@ fun TvPlayerScreen(
                                     showXRayPanel = !showXRayPanel
                                     showEpisodesDrawer = false
                                     showTracksPanel = false
+                                    showJamChat = false
+                                    overlayInteractionTick++
+                                }
+                            }
+                        }
+                        if (jamRoom != null && onJamSendChat != null) {
+                            item(key = "ctrl_jam_chat") {
+                                PlayerHudChip("💬 Chat (${jamRoom.memberCount})") {
+                                    showJamChat = !showJamChat
+                                    showEpisodesDrawer = false
+                                    showXRayPanel = false
+                                    showTracksPanel = false
+                                    overlayInteractionTick++
+                                }
+                            }
+                            item(key = "ctrl_jam_fire") {
+                                PlayerHudChip("🔥") {
+                                    onJamSendChat("🔥", true)
+                                    overlayInteractionTick++
+                                }
+                            }
+                            item(key = "ctrl_jam_laugh") {
+                                PlayerHudChip("😂") {
+                                    onJamSendChat("😂", true)
+                                    overlayInteractionTick++
+                                }
+                            }
+                            item(key = "ctrl_jam_wow") {
+                                PlayerHudChip("😱") {
+                                    onJamSendChat("😱", true)
+                                    overlayInteractionTick++
+                                }
+                            }
+                            item(key = "ctrl_jam_heart") {
+                                PlayerHudChip("❤️") {
+                                    onJamSendChat("❤️", true)
                                     overlayInteractionTick++
                                 }
                             }
@@ -1382,6 +1475,148 @@ fun TvPlayerScreen(
                 if (synopsisInfo.isNotBlank()) {
                     Text("Sinopsis", color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Text(synopsisInfo, color = XuperColors.TextWarm, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        // Jam Room Live Badge (always visible subtly when in a Jam room so friends can see the code)
+        if (jamRoom != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xCC0A0A0F),
+                border = BorderStroke(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 22.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🎉 JAM: ${jamRoom.code}",
+                        color = XuperColors.GoldHighlight,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = "👥 ${jamRoom.memberCount} • ${if (jamRoom.isHost) "HOST" else "SYNC"}",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Floating Jam Reaction / Chat Toast
+        AnimatedVisibility(
+            visible = floatingJamBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 20.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xDD111118),
+                border = BorderStroke(1.dp, XuperColors.GoldPrimary)
+            ) {
+                Text(
+                    text = floatingJamBanner.orEmpty(),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Jam Live Chat Drawer (TV quick replies + Phone keyboard)
+        AnimatedVisibility(
+            visible = showJamChat && jamRoom != null && onJamSendChat != null,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            var chatInput by remember { mutableStateOf("") }
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xF20A0A0F))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("🎉 Chat Jam • ${jamRoom?.code.orEmpty()}", color = XuperColors.GoldHighlight, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Text("👥 ${jamRoom?.memberCount ?: 1} viendo juntos", color = XuperColors.TextSecondary, fontSize = 11.sp)
+                    }
+                    PlayerHudChip("Cerrar") { showJamChat = false }
+                }
+
+                // Messages list
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    val msgs = jamRoom?.messages.orEmpty()
+                    items(msgs, key = { it.id }) { m ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF161620), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(m.sender, color = XuperColors.GoldHighlight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(m.text, color = Color.White, fontSize = if (m.isReaction) 20.sp else 13.sp)
+                        }
+                    }
+                }
+
+                // Quick TV D-Pad Replies & Reactions
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val quicks = listOf("🔥", "😂", "😱", "❤️", "¡Brutal!", "Espera, pausa", "Listo ▶")
+                    items(quicks) { q ->
+                        PlayerHudChip(q) {
+                            onJamSendChat?.invoke(q, q.length <= 2)
+                        }
+                    }
+                }
+
+                // Text input (ideal for Phone & TV keyboard)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = chatInput,
+                        onValueChange = { chatInput = it },
+                        singleLine = true,
+                        placeholder = { Text("Escribe al chat...", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = XuperColors.GoldPrimary,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    PlayerHudChip("Enviar") {
+                        if (chatInput.isNotBlank()) {
+                            onJamSendChat?.invoke(chatInput, false)
+                            chatInput = ""
+                        }
+                    }
                 }
             }
         }

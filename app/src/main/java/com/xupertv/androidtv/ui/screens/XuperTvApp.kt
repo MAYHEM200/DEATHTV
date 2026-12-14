@@ -256,6 +256,9 @@ fun XuperTvApp(
                             onSwapLastChannel = if (state.lastLiveChannel != null) { { vm.swapToLastLiveChannel() } } else null,
                             onMinimizePip = if (playback.stream.isLive) { { vm.minimizeLiveToPip() } } else null,
                             onSaveProgress = { pos, dur -> vm.savePlaybackCheckpoint(pos, dur) },
+                            jamRoom = state.jamRoom,
+                            onJamHostSync = { playing, pos, spd, force -> vm.pushJamHostState(playing, pos, spd, force) },
+                            onJamSendChat = { txt, isReact -> vm.sendJamChat(txt, isReact) },
                             onBack = { pos, dur -> vm.closePlayer(pos, dur) }
                         )
                     }
@@ -290,6 +293,7 @@ fun XuperTvApp(
                             onDownloadEpisode = { ep -> vm.downloadMovieOrEpisode(detail, ep) },
                             onPlayOfflineDownload = { entry -> vm.playOfflineDownload(entry) },
                             onSearchActor = { actor -> vm.searchByActor(actor) },
+                            onCreateJam = { vm.createJamFromDetail(detail, null) },
                             onPlayMovie = { vm.playMovie(detail, resumeFromHistory = true) },
                             onPlayFromStart = { vm.playMovie(detail, resumeFromHistory = false) },
                             onPlayEpisode = { ep -> vm.playEpisode(detail, ep) },
@@ -347,7 +351,8 @@ fun XuperTvApp(
                             onSaveCloudSync = { token, gist -> vm.saveCloudSyncConfig(token, gist) },
                             onSyncCloudNow = { vm.syncCloudNow(silent = false) },
                             onToggleLanSync = { vm.toggleLanSyncServer() },
-                            onSyncLanPeer = { vm.syncWithLanPeer(it) }
+                            onSyncLanPeer = { vm.syncWithLanPeer(it) },
+                            onJoinJam = { vm.joinJamRoom(it) }
                         )
                     }
                 }
@@ -405,7 +410,8 @@ private fun MainShell(
     onSaveCloudSync: (String, String) -> Unit,
     onSyncCloudNow: () -> Unit,
     onToggleLanSync: () -> Unit,
-    onSyncLanPeer: (String) -> Unit
+    onSyncLanPeer: (String) -> Unit,
+    onJoinJam: (String) -> Unit
 ) {
     val contentFocusRequester = remember { FocusRequester() }
     var railExpanded by remember { mutableStateOf(true) }
@@ -516,6 +522,14 @@ private fun MainShell(
                         onCheckSignals = onCheckLiveSignals,
                         onToggleHideDead = onToggleHideDeadChannels,
                         onAddReminder = onAddChannelReminder
+                    )
+
+                    NavTab.JAM -> JamLobbyContent(
+                        profileName = state.activeProfile?.name ?: "Death",
+                        isJoining = state.isJoiningJam,
+                        error = state.jamError,
+                        firstFocusRequester = contentFocusRequester,
+                        onJoinJam = onJoinJam
                     )
 
                     NavTab.MY_LIST -> MyListContent(
@@ -877,7 +891,7 @@ private fun MobileBottomNavBar(
         if (isKids) {
             listOf(NavTab.KIDS, NavTab.MY_LIST, NavTab.SEARCH, NavTab.SETTINGS)
         } else {
-            listOf(NavTab.MOVIES, NavTab.SERIES, NavTab.LIVE, NavTab.MY_LIST, NavTab.SEARCH)
+            listOf(NavTab.MOVIES, NavTab.SERIES, NavTab.LIVE, NavTab.JAM, NavTab.MY_LIST, NavTab.SEARCH)
         }
     }
     Row(
@@ -899,6 +913,7 @@ private fun MobileBottomNavBar(
                 NavTab.ANIME -> Icons.Default.Animation
                 NavTab.KIDS -> Icons.Default.ChildCare
                 NavTab.LIVE -> Icons.Default.LiveTv
+                NavTab.JAM -> Icons.Default.Person
                 NavTab.MY_LIST -> Icons.Default.Bookmark
                 NavTab.SEARCH -> Icons.Default.Search
                 NavTab.SETTINGS -> Icons.Default.Settings
@@ -1135,6 +1150,7 @@ private fun TvNavRail(
         if (!isKidsProfile) {
             RailGroupLabel("En vivo")
             RailTabRow(NavTab.LIVE, "TV", Icons.Default.LiveTv)
+            RailTabRow(NavTab.JAM, "JAM", Icons.Default.Person)
 
             RailGroupLabel("Explorar")
             RailTabRow(NavTab.MOVIES, "PELÍCULAS", Icons.Default.Movie)
@@ -2044,6 +2060,118 @@ private fun CatalogContent(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JamLobbyContent(
+    profileName: String,
+    isJoining: Boolean,
+    error: String?,
+    firstFocusRequester: FocusRequester,
+    onJoinJam: (String) -> Unit
+) {
+    var codeInput by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Text(
+            text = "🎉 DEATH TV Jam • Watch Party",
+            color = XuperColors.TextPrimary,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            text = "Mira películas y series sincronizado en tiempo real con amigos en TV o celular (estilo Rave), con chat y reacciones en vivo.",
+            color = XuperColors.TextSecondary,
+            fontSize = 14.sp
+        )
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = XuperColors.SurfaceCard,
+            border = BorderStroke(1.5.dp, XuperColors.GoldPrimary.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Unirse a una Sala Jam",
+                    color = XuperColors.GoldHighlight,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { codeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
+                        singleLine = true,
+                        placeholder = { Text("Código de 6 letras (ej. DTH7K2)", color = XuperColors.TextMuted) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { if (!isJoining) onJoinJam(codeInput) }),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(firstFocusRequester),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = XuperColors.GoldPrimary,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    TvActionButton(
+                        label = if (isJoining) "Conectando..." else "Unirse ahora",
+                        primary = true,
+                        icon = Icons.Default.PlayArrow,
+                        onClick = { if (!isJoining) onJoinJam(codeInput) }
+                    )
+                }
+                if (!error.isNullOrBlank()) {
+                    Text(error, color = Color(0xFFF87171), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    text = "Entrando como: $profileName • Servidor: jam-death-tv (Firebase Tiempo Real)",
+                    color = XuperColors.TextMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0x8814141D),
+            border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "¿Cómo crear tu propia Sala Jam?",
+                    color = XuperColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "1. Abre cualquier película o serie y pulsa el botón \"🎉 Crear Jam\".\n" +
+                        "2. Verás el código de 6 letras arriba a la derecha del reproductor.\n" +
+                        "3. Comparte el código con tus amigos: al pausar, adelantar o cambiar de episodio, todos se sincronizan contigo al instante.",
+                    color = XuperColors.TextWarm,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
             }
         }
     }
@@ -3249,6 +3377,7 @@ private fun DetailScreen(
     onDownloadEpisode: (EpisodeItem) -> Unit = {},
     onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
     onSearchActor: (String) -> Unit = {},
+    onCreateJam: () -> Unit = {},
     onPlayMovie: () -> Unit,
     onPlayFromStart: () -> Unit = onPlayMovie,
     onPlayEpisode: (EpisodeItem) -> Unit,
@@ -3509,6 +3638,14 @@ private fun DetailScreen(
                                         onClick = onPlayFromStart
                                     )
                                 }
+                            }
+                            item {
+                                TvActionButton(
+                                    label = "🎉 Crear Jam",
+                                    primary = false,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = onCreateJam
+                                )
                             }
                             if (!detail.isSeries) {
                                 item {
