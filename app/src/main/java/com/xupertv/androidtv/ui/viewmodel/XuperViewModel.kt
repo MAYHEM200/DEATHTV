@@ -1071,18 +1071,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         (hist.episodeNumber > 0 && it.number == hist.episodeNumber)
                 }
                 if (matchedIdx >= 0) {
-                    val finished = hist.durationMs > 0L && hist.progressFraction >= 0.92f
-                    if (finished && matchedIdx + 1 < detail.episodes.size) {
-                        // Netflix behavior: auto-advance to next episode if previous finished >92%
+                    val matchedEp = detail.episodes[matchedIdx]
+                    val epProg = _uiState.value.profileData.episodeProgress[matchedEp.contentId]
+                    val effPos = epProg?.positionMs ?: hist.positionMs
+                    val effDur = (epProg?.durationMs ?: 0L).takeIf { it > 0L } ?: hist.durationMs
+                    val isWatched = _uiState.value.profileData.watchedEpisodes.contains(matchedEp.contentId) ||
+                        (effDur > 0L && effPos.toFloat() / effDur >= 0.85f)
+                    if (isWatched && matchedIdx + 1 < detail.episodes.size) {
+                        // Netflix behavior: auto-advance to next episode if previous is watched (>=85%)
                         targetEp = detail.episodes[matchedIdx + 1]
-                        resumeMs = 0L
+                        val nextProg = _uiState.value.profileData.episodeProgress[targetEp.contentId]
+                        resumeMs = if (nextProg != null && nextProg.progressFraction < 0.85f) nextProg.positionMs else 0L
                     } else {
-                        targetEp = detail.episodes[matchedIdx]
-                        resumeMs = if (finished) 0L else hist.positionMs
+                        targetEp = matchedEp
+                        resumeMs = if (isWatched) 0L else effPos
                     }
                 }
             } else if (!detail.isSeries && hist != null) {
-                val finished = hist.durationMs > 0L && hist.progressFraction >= 0.92f
+                val finished = hist.durationMs > 0L && hist.progressFraction >= 0.85f
                 resumeMs = if (finished) 0L else hist.positionMs
             }
 
@@ -1151,7 +1157,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val epIdx = detail.episodes.indexOfFirst { it.contentId == episode.contentId }
                 val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
                 val savedEp = if (resumeFromHistory) _uiState.value.profileData.episodeProgress[episode.contentId] else null
-                val startPos = if (savedEp != null && savedEp.progressFraction < 0.92f) savedEp.positionMs else 0L
+                val alreadyWatched = _uiState.value.profileData.watchedEpisodes.contains(episode.contentId)
+                val startPos = if (savedEp != null && !alreadyWatched && savedEp.progressFraction < 0.85f) savedEp.positionMs else 0L
                 val cacheKey = "${detail.contentId}_${episode.contentId}"
                 val cachedStream = streamPrefetchCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < 240_000L }?.second
                 val stream = cachedStream ?: repo.resolveVod(

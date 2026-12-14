@@ -3467,10 +3467,15 @@ private fun DetailScreen(
     val hasResume = resumePositionMs > 5_000L || (detail.isSeries && historyEntry != null && historyEntry.episodeNumber > 0)
     val playLabel = when {
         detail.isSeries && historyEntry != null && historyEntry.episodeNumber > 0 -> {
-            if (historyEntry.progressFraction >= 0.92f) {
+            val epProg = episodeProgress[historyEntry.episodeContentId]
+            val effPos = epProg?.positionMs ?: historyEntry.positionMs
+            val isFinished = watchedEpisodes.contains(historyEntry.episodeContentId) ||
+                historyEntry.progressFraction >= 0.85f ||
+                (epProg != null && epProg.progressFraction >= 0.85f)
+            if (isFinished) {
                 "Siguiente: T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber + 1}"
-            } else if (historyEntry.positionMs > 5_000L) {
-                "Continuar T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber} (${formatShortMs(historyEntry.positionMs)})"
+            } else if (effPos > 5_000L) {
+                "Continuar T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber} (${formatShortMs(effPos)})"
             } else {
                 "Continuar T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber}"
             }

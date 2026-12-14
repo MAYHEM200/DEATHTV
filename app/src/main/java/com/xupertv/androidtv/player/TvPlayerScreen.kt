@@ -266,11 +266,13 @@ fun TvPlayerScreen(
             .build()
     }
 
+    var lastKnownDurationMs by remember(stream.url) { mutableLongStateOf(0L) }
+    var appliedInitialSeek by remember(stream.url) { mutableStateOf(false) }
+
     val exitPlayer = {
-        onBack(
-            exoPlayer.currentPosition.coerceAtLeast(0L),
-            exoPlayer.duration.coerceAtLeast(0L)
-        )
+        val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val curDur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+        onBack(curPos, curDur)
     }
 
     var showEpisodesDrawer by remember { mutableStateOf(false) }
@@ -384,15 +386,34 @@ fun TvPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+                    if (dur > 0L) {
+                        lastKnownDurationMs = dur
+                        durationMs = dur
+                    }
+                    if (!appliedInitialSeek && !stream.isLive && startPositionMs > 3_000L) {
+                        appliedInitialSeek = true
+                        val safeTarget = if (dur > 0L) startPositionMs.coerceAtMost((dur - 3_000L).coerceAtLeast(0L)) else startPositionMs
+                        if (kotlin.math.abs(exoPlayer.currentPosition - safeTarget) > 2_000L) {
+                            exoPlayer.seekTo(safeTarget)
+                        }
+                    }
                     errorMessage = null
                     refreshTracksAndQuality(exoPlayer.currentTracks)
                     candidateUrls.getOrNull(urlIndex)?.let {
                         com.xupertv.androidtv.data.provider.MagisClient.markFastVodHost(it)
                     }
                 }
-                if (playbackState == Player.STATE_ENDED && !nextEpisodeTitle.isNullOrBlank() && onPlayNextEpisode != null && !nextEpDismissed) {
-                    showNextEpPrompt = true
+                if (playbackState == Player.STATE_ENDED) {
+                    if (!stream.isLive) {
+                        val finalDur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+                        if (finalDur > 0L) {
+                            onSaveProgress?.invoke(finalDur, finalDur)
+                        }
+                    }
+                    if (!nextEpisodeTitle.isNullOrBlank() && onPlayNextEpisode != null && !nextEpDismissed) {
+                        showNextEpPrompt = true
+                    }
                 }
             }
 
@@ -402,6 +423,13 @@ fun TvPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing && !stream.isLive) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+                    if (pos > 3_000L) {
+                        onSaveProgress?.invoke(pos, dur)
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -432,10 +460,11 @@ fun TvPlayerScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     if (!stream.isLive) {
-                        onSaveProgress?.invoke(
-                            exoPlayer.currentPosition.coerceAtLeast(0L),
-                            exoPlayer.duration.coerceAtLeast(0L)
-                        )
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val dur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+                        if (pos > 2_000L) {
+                            onSaveProgress?.invoke(pos, dur)
+                        }
                     }
                     if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
                         wasPlayingBeforeBackground = true
@@ -464,12 +493,14 @@ fun TvPlayerScreen(
         var checkpointTicks = 0
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            val liveDur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+            if (liveDur > 0L) lastKnownDurationMs = liveDur
+            durationMs = liveDur
             if (!stream.isLive && isPlaying && positionMs > 3_000L) {
                 checkpointTicks++
-                if (checkpointTicks >= 30) { // Every ~15s auto-save checkpoint
+                if (checkpointTicks >= 10) { // Every ~5s auto-save checkpoint
                     checkpointTicks = 0
-                    onSaveProgress?.invoke(positionMs, durationMs)
+                    onSaveProgress?.invoke(positionMs, lastKnownDurationMs)
                 }
             }
             if (!stream.isLive && durationMs > 30_000L && !nextEpisodeTitle.isNullOrBlank()) {
@@ -494,6 +525,9 @@ fun TvPlayerScreen(
                 nextEpCountdown -= 1
             }
             if (showNextEpPrompt && nextEpCountdown == 0) {
+                if (!stream.isLive && lastKnownDurationMs > 0L) {
+                    onSaveProgress?.invoke(lastKnownDurationMs, lastKnownDurationMs)
+                }
                 onPlayNextEpisode()
             }
         }

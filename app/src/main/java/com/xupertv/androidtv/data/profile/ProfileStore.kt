@@ -626,8 +626,25 @@ class ProfileStore(context: Context) {
         episodeTitle: String = ""
     ): ProfileData {
         val current = getProfileData(profileId)
-        val safePos = positionMs.coerceAtLeast(0L)
-        val safeDur = durationMs.coerceAtLeast(0L)
+        val existingHist = current.history.firstOrNull { it.item.contentId == item.contentId }
+        val existingEp = if (episodeContentId.isNotBlank()) current.episodeProgress[episodeContentId] else null
+
+        val rawPos = positionMs.coerceAtLeast(0L)
+        val rawDur = durationMs.coerceAtLeast(0L)
+        // Never wipe a known valid duration with 0L (happens when ExoPlayer reports TIME_UNSET on close)
+        val safeDur = when {
+            rawDur > 0L -> rawDur
+            existingEp != null && existingEp.durationMs > 0L -> existingEp.durationMs
+            existingHist != null && existingHist.episodeContentId == episodeContentId && existingHist.durationMs > 0L -> existingHist.durationMs
+            else -> 0L
+        }
+        // If player closed before loading (rawPos == 0) on the SAME episode, keep previous progress instead of wiping it
+        val safePos = if (rawPos == 0L && existingEp != null && existingEp.positionMs > 3_000L) {
+            existingEp.positionMs
+        } else {
+            rawPos
+        }
+
         val entry = WatchHistoryEntry(
             item = item,
             positionMs = safePos,
@@ -645,9 +662,15 @@ class ProfileStore(context: Context) {
         } else {
             current.episodeProgress
         }
+        val updatedWatched = if (episodeContentId.isNotBlank() && safeDur > 0L && safePos.toFloat() / safeDur >= 0.85f) {
+            current.watchedEpisodes + episodeContentId
+        } else {
+            current.watchedEpisodes
+        }
         val next = current.copy(
             history = updatedHistory.take(30),
-            episodeProgress = updatedEpProgress
+            episodeProgress = updatedEpProgress,
+            watchedEpisodes = updatedWatched
         )
         saveProfileData(profileId, next)
         return next
