@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xupertv.androidtv.data.profile.CloudSyncConfig
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
@@ -69,10 +70,18 @@ fun SettingsScreen(
     statusMessage: String?,
     otaDownloadUrl: String? = null,
     isCheckingOta: Boolean = false,
+    cloudSyncConfig: CloudSyncConfig = CloudSyncConfig(),
+    isSyncingCloud: Boolean = false,
+    lanSyncAddress: String? = null,
     firstFocusRequester: FocusRequester,
     onSelectTheme: (AppThemePreset) -> Unit,
     onToggleUiSounds: () -> Unit,
+    onToggleHeroAutoPreview: () -> Unit = {},
     onUpdateSubtitlePrefs: (size: String?, color: String?, audioLang: String?) -> Unit = { _, _, _ -> },
+    onSaveCloudSync: (token: String, gistId: String) -> Unit = { _, _ -> },
+    onSyncCloudNow: () -> Unit = {},
+    onToggleLanSync: () -> Unit = {},
+    onSyncLanPeer: (String) -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
@@ -152,6 +161,16 @@ fun SettingsScreen(
                         )
                     }
                     TvFocusButton(
+                        onClick = onToggleHeroAutoPreview,
+                        containerColor = if (profileData.heroAutoPreview) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
+                    ) {
+                        Text(
+                            text = if (profileData.heroAutoPreview) "Vista Previa Hero: ON" else "Vista Previa Hero: OFF",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TvFocusButton(
                         onClick = onClearHistory,
                         containerColor = XuperColors.SurfaceElevated
                     ) { Text("Limpiar historial", color = Color.White) }
@@ -159,6 +178,107 @@ fun SettingsScreen(
                         onClick = onClearCache,
                         containerColor = XuperColors.SurfaceElevated
                     ) { Text("Limpiar caché", color = Color.White) }
+                }
+            }
+        }
+
+        // 2b. Multi-Device Sync (Wi-Fi LAN + Cloud GitHub Gist)
+        item {
+            var tokenInput by remember(cloudSyncConfig.githubToken) { mutableStateOf(cloudSyncConfig.githubToken) }
+            var gistInput by remember(cloudSyncConfig.gistId) { mutableStateOf(cloudSyncConfig.gistId) }
+            var lanPeerInput by remember { mutableStateOf("") }
+
+            SettingsCard("Sincronización Multi-Dispositivo (TV ↔ Celular)") {
+                Text(
+                    text = "Modo Wi-Fi Local (sin cuentas): activa el servidor en tu TV e ingresa su IP en tu celular para fusionar historial por episodio y Mi Lista.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TvFocusButton(
+                        onClick = onToggleLanSync,
+                        containerColor = if (lanSyncAddress != null) Color(0xFF059669) else XuperColors.GoldPrimary
+                    ) {
+                        Text(
+                            text = if (lanSyncAddress != null) "Wi-Fi Activo: $lanSyncAddress" else "Activar Servidor Wi-Fi",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = lanPeerInput,
+                        onValueChange = { lanPeerInput = it },
+                        singleLine = true,
+                        placeholder = { Text("IP del otro equipo (ej. 192.168.1.15)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.width(260.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    TvFocusButton(
+                        onClick = { if (!isSyncingCloud) onSyncLanPeer(lanPeerInput) },
+                        containerColor = XuperColors.SurfaceElevated
+                    ) {
+                        Text(if (isSyncingCloud) "Sincronizando..." else "Sincronizar Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Modo Nube Global (GitHub Gist privado): pega tu Token (permiso 'gist') una vez para sincronizar desde cualquier lugar.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        singleLine = true,
+                        placeholder = { Text("GitHub Token (ghp_...)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.width(240.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    OutlinedTextField(
+                        value = gistInput,
+                        onValueChange = { gistInput = it },
+                        singleLine = true,
+                        placeholder = { Text("Gist ID (vacío = crear nuevo)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.width(220.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    TvFocusButton(
+                        onClick = { onSaveCloudSync(tokenInput, gistInput) },
+                        containerColor = XuperColors.GoldPrimary
+                    ) {
+                        Text("Guardar y Sincronizar", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    if (cloudSyncConfig.githubToken.isNotBlank()) {
+                        TvFocusButton(
+                            onClick = { if (!isSyncingCloud) onSyncCloudNow() },
+                            containerColor = Color(0xFF059669)
+                        ) {
+                            Text(if (isSyncingCloud) "Sincronizando..." else "Sincronizar Nube ahora", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }

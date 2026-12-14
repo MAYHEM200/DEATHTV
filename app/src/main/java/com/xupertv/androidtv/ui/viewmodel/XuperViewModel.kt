@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.xupertv.androidtv.data.ai.SmartCuratorEngine
 import com.xupertv.androidtv.data.ai.SmartGenreChip
 import com.xupertv.androidtv.data.ai.SmartMood
+import com.xupertv.androidtv.data.download.DownloadStatus
+import com.xupertv.androidtv.data.download.OfflineDownloadEntry
+import com.xupertv.androidtv.data.download.OfflineDownloadManager
 import com.xupertv.androidtv.data.live.ChannelReminder
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.CatalogSection
@@ -16,12 +19,15 @@ import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.model.SeasonItem
+import com.xupertv.androidtv.data.profile.CloudSyncConfig
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.ProfileStore
 import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.profile.WatchHistoryEntry
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.data.repository.XuperRepository
+import com.xupertv.androidtv.data.sync.CloudSyncManager
+import java.io.File
 import com.xupertv.androidtv.tv.AndroidTvIntegration
 import com.xupertv.androidtv.ui.sound.TvSoundFx
 import com.xupertv.androidtv.ui.theme.AppThemePreset
@@ -126,14 +132,28 @@ data class XuperUiState(
     val otaReleaseNotes: String = "",
     val otaBannerDismissed: Boolean = false,
     val otaDownloadProgress: Int? = null,
-    val isCheckingOta: Boolean = false
+    val isCheckingOta: Boolean = false,
+    val downloads: List<OfflineDownloadEntry> = emptyList(),
+    val cloudSyncConfig: CloudSyncConfig = CloudSyncConfig(),
+    val isSyncingCloud: Boolean = false,
+    val lanSyncAddress: String? = null,
+    val heroPreviewStream: ResolvedStream? = null,
+    val heroPreviewContentId: String? = null
 )
 
 class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = XuperRepository(application)
     private val profileStore = ProfileStore(application)
-    private val _uiState = MutableStateFlow(XuperUiState(profiles = profileStore.getProfiles()))
+    private val cloudSyncManager = CloudSyncManager(profileStore)
+    private val downloadManager = OfflineDownloadManager(application)
+    private val _uiState = MutableStateFlow(
+        XuperUiState(
+            profiles = profileStore.getProfiles(),
+            cloudSyncConfig = profileStore.getCloudSyncConfig(),
+            downloads = downloadManager.downloads.value
+        )
+    )
     val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
 
     private val catalogCache = HashMap<String, List<CatalogSection>>()
@@ -145,6 +165,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var catalogJob: Job? = null
     private var detailJob: Job? = null
     private var prefetchJob: Job? = null
+    private var previewJob: Job? = null
     private var liveJob: Job? = null
     private var searchJob: Job? = null
 
@@ -153,6 +174,19 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         startReminderWatcher()
         checkForUpdates(silent = true)
         viewModelScope.launch { repo.warmUp() }
+        viewModelScope.launch {
+            downloadManager.downloads.collect { list ->
+                _uiState.update { it.copy(downloads = list) }
+            }
+        }
+        if (profileStore.getCloudSyncConfig().githubToken.isNotBlank()) {
+            syncCloudNow(silent = true)
+        }
+    }
+
+    override fun onCleared() {
+        cloudSyncManager.stopLanSyncServer()
+        super.onCleared()
     }
 
     private fun startReminderWatcher() {
@@ -1096,7 +1130,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
                 val savedEp = if (resumeFromHistory) _uiState.value.profileData.episodeProgress[episode.contentId] else null
                 val startPos = if (savedEp != null && savedEp.progressFraction < 0.92f) savedEp.positionMs else 0L
-                val stream = repo.resolveVod(
+                val cacheKey = "${detail.contentId}_${episode.contentId}"
+                val cachedStream = streamPrefetchCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < 240_000L }?.second
+                val stream = cachedStream ?: repo.resolveVod(
                     contentId = episode.contentId,
                     seriesContentId = detail.contentId,
                     title = "${detail.title} • T${seasonNum}:E${episode.number}",
@@ -1205,8 +1241,265 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 updated = profileStore.markEpisodeWatched(profile.id, epId)
             }
             _uiState.update { it.copy(profileData = updated, activePlayback = null) }
+            if (_uiState.value.cloudSyncConfig.githubToken.isNotBlank()) {
+                syncCloudNow(silent = true)
+            }
         } else {
             _uiState.update { it.copy(activePlayback = null) }
         }
+    }
+
+    // --- v4.2 Feature 1: Cloud Sync (GitHub Gist) & Wi-Fi LAN Sync ---
+
+    fun saveCloudSyncConfig(token: String, gistId: String) {
+        val current = profileStore.getCloudSyncConfig()
+        val updated = current.copy(githubToken = token.trim(), gistId = gistId.trim())
+        profileStore.saveCloudSyncConfig(updated)
+        _uiState.update {
+            it.copy(
+                cloudSyncConfig = updated,
+                settingsStatus = "Configuración de Nube guardada"
+            )
+        }
+        if (updated.githubToken.isNotBlank()) {
+            syncCloudNow(silent = false)
+        }
+    }
+
+    fun syncCloudNow(silent: Boolean = false) {
+        val cfg = profileStore.getCloudSyncConfig()
+        if (cfg.githubToken.isBlank()) {
+            if (!silent) _uiState.update { it.copy(settingsStatus = "Ingresa tu Token de GitHub primero") }
+            return
+        }
+        if (_uiState.value.isSyncingCloud) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingCloud = true) }
+            val result = cloudSyncManager.syncWithCloud(cfg)
+            val activePid = _uiState.value.activeProfile?.id
+            val refreshedProfiles = profileStore.getProfiles()
+            val refreshedData = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData
+            _uiState.update {
+                it.copy(
+                    isSyncingCloud = false,
+                    profiles = refreshedProfiles,
+                    profileData = refreshedData,
+                    cloudSyncConfig = profileStore.getCloudSyncConfig(),
+                    settingsStatus = if (!silent) result.message else it.settingsStatus
+                )
+            }
+        }
+    }
+
+    fun toggleLanSyncServer() {
+        val currentAddr = _uiState.value.lanSyncAddress
+        if (currentAddr != null) {
+            cloudSyncManager.stopLanSyncServer()
+            _uiState.update { it.copy(lanSyncAddress = null, settingsStatus = "Servidor Wi-Fi LAN detenido") }
+        } else {
+            val addr = cloudSyncManager.startLanSyncServer(8765)
+            _uiState.update {
+                it.copy(
+                    lanSyncAddress = addr,
+                    settingsStatus = if (addr != null) "Wi-Fi Sync activo en $addr" else "No se detectó red Wi-Fi activa"
+                )
+            }
+        }
+    }
+
+    fun syncWithLanPeer(peerAddress: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingCloud = true, settingsStatus = "Conectando por Wi-Fi a $peerAddress...") }
+            val res = cloudSyncManager.syncWithLanPeer(peerAddress)
+            val activePid = _uiState.value.activeProfile?.id
+            val refreshedProfiles = profileStore.getProfiles()
+            val refreshedData = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData
+            _uiState.update {
+                it.copy(
+                    isSyncingCloud = false,
+                    profiles = refreshedProfiles,
+                    profileData = refreshedData,
+                    settingsStatus = res.message
+                )
+            }
+        }
+    }
+
+    // --- v4.2 Feature 2: Hero Auto-Preview ---
+
+    fun toggleHeroAutoPreview() {
+        val profile = _uiState.value.activeProfile ?: return
+        val next = !_uiState.value.profileData.heroAutoPreview
+        val updated = profileStore.setHeroAutoPreview(profile.id, next)
+        _uiState.update {
+            it.copy(
+                profileData = updated,
+                heroPreviewStream = if (!next) null else it.heroPreviewStream,
+                heroPreviewContentId = if (!next) null else it.heroPreviewContentId,
+                settingsStatus = if (next) "Vista previa automática en Hero activada" else "Vista previa automática desactivada"
+            )
+        }
+    }
+
+    fun requestHeroPreview(item: MediaItem) {
+        if (!_uiState.value.profileData.heroAutoPreview) return
+        if (_uiState.value.heroPreviewContentId == item.contentId && _uiState.value.heroPreviewStream != null) return
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            _uiState.update { it.copy(heroPreviewStream = null, heroPreviewContentId = null) }
+            kotlinx.coroutines.delay(2_200L)
+            if (!_uiState.value.profileData.heroAutoPreview || _uiState.value.activePlayback != null || _uiState.value.activeDetail != null) {
+                return@launch
+            }
+            try {
+                val now = System.currentTimeMillis()
+                val cached = streamPrefetchCache[item.contentId]?.takeIf { now - it.first < 240_000L }?.second
+                val stream = cached ?: run {
+                    val detail = detailCache[item.contentId] ?: repo.getDetail(item).also { detailCache[item.contentId] = it }
+                    val targetEp = detail.episodes.firstOrNull()
+                    val resolved = repo.resolveVod(
+                        contentId = targetEp?.contentId ?: detail.contentId,
+                        seriesContentId = detail.contentId,
+                        title = detail.title,
+                        source = detail.source,
+                        episodeNumber = targetEp?.number ?: 1
+                    )
+                    streamPrefetchCache[item.contentId] = System.currentTimeMillis() to resolved
+                    resolved
+                }
+                if (_uiState.value.activePlayback == null && _uiState.value.activeDetail == null) {
+                    _uiState.update { it.copy(heroPreviewStream = stream, heroPreviewContentId = item.contentId) }
+                }
+            } catch (_: Exception) {
+                // Silent fallback to static backdrop
+            }
+        }
+    }
+
+    fun clearHeroPreview() {
+        previewJob?.cancel()
+        if (_uiState.value.heroPreviewStream != null || _uiState.value.heroPreviewContentId != null) {
+            _uiState.update { it.copy(heroPreviewStream = null, heroPreviewContentId = null) }
+        }
+    }
+
+    // --- v4.2 Feature 3: Offline Downloads ---
+
+    fun downloadMovieOrEpisode(detail: MediaDetail, episode: EpisodeItem? = null) {
+        val downloadId = episode?.contentId ?: detail.contentId
+        val existing = downloadManager.getEntry(downloadId)
+        if (existing != null && existing.status == DownloadStatus.DOWNLOADING) return
+        if (existing != null && existing.status == DownloadStatus.COMPLETED && File(existing.localPath).exists()) {
+            _uiState.update { it.copy(error = null) }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val stream = repo.resolveVod(
+                    contentId = episode?.contentId ?: detail.contentId,
+                    seriesContentId = detail.contentId,
+                    title = if (episode != null) "${detail.title} • E${episode.number}" else detail.title,
+                    source = detail.source,
+                    episodeNumber = episode?.number ?: 1
+                )
+                val item = MediaItem(
+                    contentId = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    backdropUrl = detail.backdropUrl,
+                    isSeries = detail.isSeries,
+                    score = detail.score,
+                    year = detail.year,
+                    source = detail.source
+                )
+                val title = if (episode != null) "${detail.title} • E${episode.number}" else detail.title
+                val subtitle = if (episode != null) "T${_uiState.value.selectedSeasonNumber}:E${episode.number} • ${episode.title}" else detail.year.ifBlank { "Película Offline" }
+                downloadManager.startDownload(downloadId, item, title, subtitle, stream)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = "No se pudo iniciar descarga: ${e.message ?: "stream no disponible"}") }
+            }
+        }
+    }
+
+    fun cancelOrDeleteDownload(downloadId: String) {
+        downloadManager.cancelOrDelete(downloadId)
+    }
+
+    fun playOfflineDownload(entry: OfflineDownloadEntry) {
+        val file = File(entry.localPath)
+        if (!file.exists()) {
+            downloadManager.cancelOrDelete(entry.downloadId)
+            _uiState.update { it.copy(error = "El archivo descargado ya no existe") }
+            return
+        }
+        val resumeMs = getResumePositionMs(entry.item.contentId)
+        _uiState.update {
+            it.copy(
+                activePlayback = ActivePlayback(
+                    stream = ResolvedStream(
+                        title = "${entry.title} (Offline)",
+                        url = android.net.Uri.fromFile(file).toString(),
+                        isLive = false,
+                        isHls = false
+                    ),
+                    sourceItem = entry.item,
+                    startPositionMs = resumeMs,
+                    episodeLabel = entry.subtitle,
+                    episodeContentId = if (entry.item.isSeries) entry.downloadId else ""
+                )
+            )
+        }
+    }
+
+    // --- v4.2 Feature 4: Next Episode Silent Pre-Buffering ---
+
+    fun prefetchNextEpisode() {
+        val current = _uiState.value.activePlayback ?: return
+        val nextEp = current.nextEpisode ?: return
+        val detail = current.sourceDetail ?: return
+        val cacheKey = "${detail.contentId}_${nextEp.contentId}"
+        val now = System.currentTimeMillis()
+        if (streamPrefetchCache[cacheKey]?.let { now - it.first < 240_000L } == true) return
+        viewModelScope.launch {
+            try {
+                val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
+                val stream = repo.resolveVod(
+                    contentId = nextEp.contentId,
+                    seriesContentId = detail.contentId,
+                    title = "${detail.title} • T${seasonNum}:E${nextEp.number}",
+                    source = detail.source,
+                    episodeNumber = nextEp.number
+                )
+                streamPrefetchCache[cacheKey] = System.currentTimeMillis() to stream
+            } catch (_: Exception) {}
+        }
+    }
+
+    // --- v4.2 Feature 5: User Reactions ("Me gustó / No es para mí") ---
+
+    fun setRating(contentId: String, rating: Int) {
+        val profile = _uiState.value.activeProfile ?: return
+        val updated = profileStore.setRating(profile.id, contentId, rating)
+        _uiState.update { it.copy(profileData = updated) }
+    }
+
+    fun getRating(contentId: String): Int =
+        _uiState.value.profileData.ratings[contentId] ?: 0
+
+    // --- v4.2 Feature 6: X-Ray Actor Filmography Search ---
+
+    fun searchByActor(actorName: String) {
+        val clean = actorName.trim()
+        if (clean.isBlank()) return
+        _uiState.update {
+            it.copy(
+                activeDetail = null,
+                activePlayback = null,
+                selectedTab = NavTab.SEARCH,
+                searchQuery = clean,
+                searchFilter = SearchFilter.ALL
+            )
+        }
+        performSearch(clean)
     }
 }

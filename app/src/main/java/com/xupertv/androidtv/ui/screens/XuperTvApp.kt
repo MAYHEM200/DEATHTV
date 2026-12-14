@@ -129,13 +129,17 @@ import com.xupertv.androidtv.R
 import com.xupertv.androidtv.data.model.CatalogSection
 import com.xupertv.androidtv.data.model.EpisodeItem
 import com.xupertv.androidtv.data.model.LiveCategory
+import com.xupertv.androidtv.data.download.DownloadStatus
+import com.xupertv.androidtv.data.download.OfflineDownloadEntry
 import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
+import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.profile.EpisodeProgress
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.profile.WatchHistoryEntry
+import com.xupertv.androidtv.player.HeroAutoPreviewBox
 import com.xupertv.androidtv.player.TvPlayerScreen
 import com.xupertv.androidtv.ui.sound.TvSoundFx
 import com.xupertv.androidtv.data.ai.SmartGenreChip
@@ -229,12 +233,24 @@ fun XuperTvApp(
                             currentChannelCode = playback.currentChannelCode,
                             lastLiveChannel = state.lastLiveChannel,
                             nextEpisodeTitle = playback.nextEpisode?.let { "E${it.number}: ${it.title}" },
+                            episodes = playback.sourceDetail?.episodes.orEmpty(),
+                            currentEpisodeId = playback.episodeContentId,
+                            watchedEpisodes = state.profileData.watchedEpisodes,
+                            episodeProgress = state.profileData.episodeProgress,
+                            castInfo = playback.sourceDetail?.cast.orEmpty(),
+                            synopsisInfo = playback.sourceDetail?.description.orEmpty(),
                             subtitleSize = state.profileData.subtitleSize,
                             subtitleColor = state.profileData.subtitleColor,
                             preferredAudioLang = state.profileData.preferredAudioLang,
                             onUpdateSubtitlePrefs = { sz, col, lang -> vm.updateSubtitlePrefs(sz, col, lang) },
                             onPlayNextEpisode = if (playback.nextEpisode != null && playback.sourceDetail != null) {
                                 { vm.playEpisode(playback.sourceDetail, playback.nextEpisode) }
+                            } else null,
+                            onSelectEpisode = if (playback.sourceDetail != null) {
+                                { ep -> vm.playEpisode(playback.sourceDetail, ep) }
+                            } else null,
+                            onPrefetchNextEpisode = if (playback.nextEpisode != null) {
+                                { vm.prefetchNextEpisode() }
                             } else null,
                             onZapChannel = { ch -> vm.playLiveChannel(ch) },
                             onSwapLastChannel = if (state.lastLiveChannel != null) { { vm.swapToLastLiveChannel() } } else null,
@@ -257,6 +273,8 @@ fun XuperTvApp(
                             detail = detail,
                             relatedItems = relatedItems,
                             isFavorite = vm.isFavorite(detail.contentId),
+                            userRating = vm.getRating(detail.contentId),
+                            downloads = state.downloads,
                             resumePositionMs = resumeMs,
                             historyEntry = historyEntry,
                             episodeProgress = state.profileData.episodeProgress,
@@ -267,6 +285,11 @@ fun XuperTvApp(
                             error = state.error,
                             onBack = { vm.closeDetail() },
                             onToggleFavorite = { vm.toggleFavorite(detail) },
+                            onSetRating = { r -> vm.setRating(detail.contentId, r) },
+                            onDownloadMovie = { vm.downloadMovieOrEpisode(detail, null) },
+                            onDownloadEpisode = { ep -> vm.downloadMovieOrEpisode(detail, ep) },
+                            onPlayOfflineDownload = { entry -> vm.playOfflineDownload(entry) },
+                            onSearchActor = { actor -> vm.searchByActor(actor) },
                             onPlayMovie = { vm.playMovie(detail, resumeFromHistory = true) },
                             onPlayFromStart = { vm.playMovie(detail, resumeFromHistory = false) },
                             onPlayEpisode = { ep -> vm.playEpisode(detail, ep) },
@@ -316,7 +339,15 @@ fun XuperTvApp(
                             onRunDiagnostics = { vm.runDiagnostics() },
                             onRemoveHistory = { vm.removeFromHistory(it) },
                             onClearHistory = { vm.clearCurrentHistory() },
-                            onClearCache = { vm.clearCatalogCache() }
+                            onClearCache = { vm.clearCatalogCache() },
+                            onRequestHeroPreview = { vm.requestHeroPreview(it) },
+                            onToggleHeroAutoPreview = { vm.toggleHeroAutoPreview() },
+                            onPlayOfflineDownload = { vm.playOfflineDownload(it) },
+                            onDeleteOfflineDownload = { vm.cancelOrDeleteDownload(it) },
+                            onSaveCloudSync = { token, gist -> vm.saveCloudSyncConfig(token, gist) },
+                            onSyncCloudNow = { vm.syncCloudNow(silent = false) },
+                            onToggleLanSync = { vm.toggleLanSyncServer() },
+                            onSyncLanPeer = { vm.syncWithLanPeer(it) }
                         )
                     }
                 }
@@ -366,7 +397,15 @@ private fun MainShell(
     onRunDiagnostics: () -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
-    onClearCache: () -> Unit
+    onClearCache: () -> Unit,
+    onRequestHeroPreview: (MediaItem) -> Unit,
+    onToggleHeroAutoPreview: () -> Unit,
+    onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit,
+    onDeleteOfflineDownload: (String) -> Unit,
+    onSaveCloudSync: (String, String) -> Unit,
+    onSyncCloudNow: () -> Unit,
+    onToggleLanSync: () -> Unit,
+    onSyncLanPeer: (String) -> Unit
 ) {
     val contentFocusRequester = remember { FocusRequester() }
     var railExpanded by remember { mutableStateOf(true) }
@@ -482,9 +521,12 @@ private fun MainShell(
                     NavTab.MY_LIST -> MyListContent(
                         profileName = state.activeProfile?.name ?: "Perfil",
                         profileData = state.profileData,
+                        downloads = state.downloads,
                         firstFocusRequester = contentFocusRequester,
                         onOpenItem = onOpenDetail,
-                        onPlayChannel = onPlayLiveChannel
+                        onPlayChannel = onPlayLiveChannel,
+                        onPlayOfflineDownload = onPlayOfflineDownload,
+                        onDeleteOfflineDownload = onDeleteOfflineDownload
                     )
 
                     NavTab.SEARCH -> SearchContent(
@@ -514,10 +556,18 @@ private fun MainShell(
                         statusMessage = state.settingsStatus,
                         otaDownloadUrl = state.otaDownloadUrl,
                         isCheckingOta = state.isCheckingOta,
+                        cloudSyncConfig = state.cloudSyncConfig,
+                        isSyncingCloud = state.isSyncingCloud,
+                        lanSyncAddress = state.lanSyncAddress,
                         firstFocusRequester = contentFocusRequester,
                         onSelectTheme = onSelectTheme,
                         onToggleUiSounds = onToggleUiSounds,
+                        onToggleHeroAutoPreview = onToggleHeroAutoPreview,
                         onUpdateSubtitlePrefs = onUpdateSubtitlePrefs,
+                        onSaveCloudSync = onSaveCloudSync,
+                        onSyncCloudNow = onSyncCloudNow,
+                        onToggleLanSync = onToggleLanSync,
+                        onSyncLanPeer = onSyncLanPeer,
                         onExportBackup = onExportBackup,
                         onImportBackup = onImportBackup,
                         onCheckUpdates = onCheckUpdates,
@@ -534,6 +584,9 @@ private fun MainShell(
                         title = state.selectedTab.label,
                         sections = state.sections,
                         history = state.profileData.history,
+                        ratings = state.profileData.ratings,
+                        heroPreviewStream = state.heroPreviewStream,
+                        heroPreviewContentId = state.heroPreviewContentId,
                         focusedItem = state.focusedMediaItem,
                         catalogSort = state.catalogSort,
                         yearFilter = state.yearFilter,
@@ -552,6 +605,7 @@ private fun MainShell(
                         onSurpriseMe = onSurpriseMe,
                         onRetry = onRetryCatalog,
                         onItemFocused = onItemFocused,
+                        onRequestHeroPreview = onRequestHeroPreview,
                         onSelectItem = onOpenDetail,
                         onRemoveHistory = onRemoveHistory
                     )
@@ -1527,8 +1581,11 @@ private fun SectionAccentHeader(title: String, modifier: Modifier = Modifier) {
 @Composable
 private fun BentoCinemaShowcase(
     items: List<MediaItem>,
+    heroPreviewStream: ResolvedStream? = null,
+    heroPreviewContentId: String? = null,
     firstFocusRequester: FocusRequester,
     onItemFocused: (MediaItem) -> Unit,
+    onRequestHeroPreview: (MediaItem) -> Unit = {},
     onSelectItem: (MediaItem) -> Unit
 ) {
     val isCompact = LocalConfiguration.current.screenWidthDp < 600
@@ -1536,8 +1593,8 @@ private fun BentoCinemaShowcase(
     val pairCount = (heroPool.size / 2).coerceAtLeast(1)
     var pairIdx by remember(heroPool) { mutableIntStateOf(0) }
 
-    LaunchedEffect(heroPool) {
-        if (pairCount > 1) {
+    LaunchedEffect(heroPool, heroPreviewStream) {
+        if (pairCount > 1 && heroPreviewStream == null) {
             while (true) {
                 delay(7000L)
                 pairIdx = (pairIdx + 1) % pairCount
@@ -1557,8 +1614,12 @@ private fun BentoCinemaShowcase(
                     item = item,
                     height = 176.dp,
                     titleSize = 18.sp,
+                    previewStream = if (heroPreviewContentId == item.contentId) heroPreviewStream else null,
                     modifier = Modifier.fillMaxWidth().focusRequester(firstFocusRequester),
-                    onFocused = { onItemFocused(item) },
+                    onFocused = {
+                        onItemFocused(item)
+                        onRequestHeroPreview(item)
+                    },
                     onClick = { onSelectItem(item) }
                 )
             }
@@ -1572,8 +1633,12 @@ private fun BentoCinemaShowcase(
                         item = item,
                         height = 194.dp,
                         titleSize = 19.sp,
+                        previewStream = if (heroPreviewContentId == item.contentId) heroPreviewStream else null,
                         modifier = Modifier.weight(1f).focusRequester(firstFocusRequester),
-                        onFocused = { onItemFocused(item) },
+                        onFocused = {
+                            onItemFocused(item)
+                            onRequestHeroPreview(item)
+                        },
                         onClick = { onSelectItem(item) }
                     )
                 }
@@ -1582,8 +1647,12 @@ private fun BentoCinemaShowcase(
                         item = item,
                         height = 194.dp,
                         titleSize = 19.sp,
+                        previewStream = if (heroPreviewContentId == item.contentId) heroPreviewStream else null,
                         modifier = Modifier.weight(1f),
-                        onFocused = { onItemFocused(item) },
+                        onFocused = {
+                            onItemFocused(item)
+                            onRequestHeroPreview(item)
+                        },
                         onClick = { onSelectItem(item) }
                     )
                 }
@@ -1655,6 +1724,7 @@ private fun BentoWideCard(
     item: MediaItem,
     height: androidx.compose.ui.unit.Dp,
     titleSize: androidx.compose.ui.unit.TextUnit,
+    previewStream: ResolvedStream? = null,
     modifier: Modifier = Modifier,
     onFocused: () -> Unit,
     onClick: () -> Unit
@@ -1700,6 +1770,12 @@ private fun BentoWideCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (focused && previewStream != null) {
+                HeroAutoPreviewBox(
+                    stream = previewStream,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1745,6 +1821,9 @@ private fun CatalogContent(
     title: String,
     sections: List<CatalogSection>,
     history: List<WatchHistoryEntry>,
+    ratings: Map<String, Int> = emptyMap(),
+    heroPreviewStream: ResolvedStream? = null,
+    heroPreviewContentId: String? = null,
     focusedItem: MediaItem?,
     catalogSort: CatalogSort,
     yearFilter: YearFilter,
@@ -1763,20 +1842,30 @@ private fun CatalogContent(
     onSurpriseMe: () -> Unit,
     onRetry: () -> Unit,
     onItemFocused: (MediaItem) -> Unit,
+    onRequestHeroPreview: (MediaItem) -> Unit = {},
     onSelectItem: (MediaItem) -> Unit,
     onRemoveHistory: (String) -> Unit = {}
 ) {
-    val allItems = remember(sections) { sections.flatMap { it.items }.distinctBy { it.contentId } }
-    val top10 = remember(allItems) {
-        allItems.sortedByDescending { it.score.toDoubleOrNull() ?: 0.0 }.take(10)
+    val allItems = remember(sections, ratings) {
+        sections.flatMap { it.items }
+            .distinctBy { it.contentId }
+            .filter { (ratings[it.contentId] ?: 0) >= 0 } // Hide "No es para mí" (-1)
+    }
+    val top10 = remember(allItems, ratings) {
+        allItems.sortedByDescending {
+            (it.score.toDoubleOrNull() ?: 0.0) + (if (ratings[it.contentId] == 1) 1.5 else 0.0)
+        }.take(10)
     }
     val hasActiveFilters = selectedGenreId != "all" || selectedMood != SmartMood.NONE || catalogSort != CatalogSort.FEATURED || yearFilter != YearFilter.ALL
     val showBento = !hasActiveFilters && allItems.size >= 4
     val showTop10 = top10.size >= 5 && !hasActiveFilters
-    val lastWatched = history.firstOrNull()?.item
-    val becauseYouWatched = remember(allItems, lastWatched) {
+    val lastWatched = history.firstOrNull { (ratings[it.item.contentId] ?: 0) >= 0 }?.item
+    val becauseYouWatched = remember(allItems, lastWatched, ratings) {
         if (lastWatched == null) emptyList()
-        else allItems.filter { it.contentId != lastWatched.contentId }.take(12)
+        else allItems
+            .filter { it.contentId != lastWatched.contentId && (ratings[it.contentId] ?: 0) >= 0 }
+            .sortedByDescending { if (ratings[it.contentId] == 1) 1 else 0 }
+            .take(12)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1863,13 +1952,16 @@ private fun CatalogContent(
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                     contentPadding = PaddingValues(bottom = 36.dp)
                 ) {
-                    // 0. Cinematic Bento Showcase (2 Dual Wide Hero + 4 Horizontal Spotlight Cards)
+                    // 0. Cinematic Bento Showcase (2 Dual Wide Hero + 4 Horizontal Spotlight Cards + Auto-Preview)
                     if (showBento) {
                         item(key = "bento_cinema_showcase") {
                             BentoCinemaShowcase(
                                 items = top10.ifEmpty { allItems },
+                                heroPreviewStream = heroPreviewStream,
+                                heroPreviewContentId = heroPreviewContentId,
                                 firstFocusRequester = firstFocusRequester,
                                 onItemFocused = onItemFocused,
+                                onRequestHeroPreview = onRequestHeroPreview,
                                 onSelectItem = onSelectItem
                             )
                         }
@@ -1961,18 +2053,21 @@ private fun CatalogContent(
 private fun MyListContent(
     profileName: String,
     profileData: ProfileData,
+    downloads: List<OfflineDownloadEntry> = emptyList(),
     firstFocusRequester: FocusRequester,
     onOpenItem: (MediaItem) -> Unit,
-    onPlayChannel: (LiveChannel) -> Unit
+    onPlayChannel: (LiveChannel) -> Unit,
+    onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
+    onDeleteOfflineDownload: (String) -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text("Mi Lista • $profileName", color = XuperColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(14.dp))
 
-        if (profileData.history.isEmpty() && profileData.favorites.isEmpty() && profileData.favoriteChannels.isEmpty()) {
+        if (downloads.isEmpty() && profileData.history.isEmpty() && profileData.favorites.isEmpty() && profileData.favoriteChannels.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "Tu historial, películas guardadas y canales favoritos aparecerán aquí.",
+                    text = "Tus descargas offline, historial, películas guardadas y canales favoritos aparecerán aquí.",
                     color = XuperColors.TextSecondary,
                     fontSize = 16.sp
                 )
@@ -1982,6 +2077,96 @@ private fun MyListContent(
                 verticalArrangement = Arrangement.spacedBy(22.dp),
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
+                if (downloads.isNotEmpty()) {
+                    item(key = "ml_downloads") {
+                        Column {
+                            Text("Descargas Offline (${downloads.size})", color = XuperColors.GoldHighlight, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                itemsIndexed(downloads, key = { _, d -> "dl_${d.downloadId}" }) { idx, dl ->
+                                    val sizeMb = if (dl.totalBytes > 0L) "${dl.totalBytes / (1024 * 1024)} MB" else ""
+                                    val statusLabel = when (dl.status) {
+                                        DownloadStatus.COMPLETED -> "✓ OFFLINE ${if (sizeMb.isNotBlank()) "• $sizeMb" else ""}"
+                                        DownloadStatus.DOWNLOADING -> "⬇ ${dl.progressPercent}%"
+                                        DownloadStatus.FAILED -> "⚠ Error"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .width(268.dp)
+                                            .height(140.dp)
+                                            .then(if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(XuperColors.SurfaceCard)
+                                            .border(1.5.dp, if (dl.status == DownloadStatus.COMPLETED) Color(0xFF10B981) else XuperColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                if (dl.status == DownloadStatus.COMPLETED) onPlayOfflineDownload(dl)
+                                            }
+                                    ) {
+                                        AsyncImage(
+                                            model = dl.item.backdropUrl.ifBlank { dl.item.posterUrl },
+                                            contentDescription = dl.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().alpha(0.55f)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Brush.verticalGradient(listOf(Color(0x33000000), Color(0xEE08080C))))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(10.dp)
+                                                .background(
+                                                    when (dl.status) {
+                                                        DownloadStatus.COMPLETED -> Color(0xDD059669)
+                                                        DownloadStatus.DOWNLOADING -> XuperColors.GoldPrimary
+                                                        DownloadStatus.FAILED -> Color(0xDDDC2626)
+                                                    },
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(statusLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xBB0A0A0F))
+                                                .clickable { onDeleteOfflineDownload(dl.downloadId) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "Eliminar descarga", tint = Color.White, modifier = Modifier.size(15.dp))
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                                Text(dl.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (dl.subtitle.isNotBlank()) {
+                                                    Text(dl.subtitle, color = XuperColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                            if (dl.status == DownloadStatus.DOWNLOADING) {
+                                                LinearProgressIndicator(
+                                                    progress = { (dl.progressPercent / 100f).coerceIn(0.05f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                                    color = XuperColors.GoldPrimary,
+                                                    trackColor = Color(0x44FFFFFF)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (profileData.history.isNotEmpty()) {
                     item(key = "ml_history") {
                         Column {
@@ -3047,6 +3232,8 @@ private fun DetailScreen(
     detail: MediaDetail,
     relatedItems: List<MediaItem>,
     isFavorite: Boolean,
+    userRating: Int = 0,
+    downloads: List<OfflineDownloadEntry> = emptyList(),
     resumePositionMs: Long,
     historyEntry: WatchHistoryEntry? = null,
     episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
@@ -3057,6 +3244,11 @@ private fun DetailScreen(
     error: String?,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onSetRating: (Int) -> Unit = {},
+    onDownloadMovie: () -> Unit = {},
+    onDownloadEpisode: (EpisodeItem) -> Unit = {},
+    onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
+    onSearchActor: (String) -> Unit = {},
     onPlayMovie: () -> Unit,
     onPlayFromStart: () -> Unit = onPlayMovie,
     onPlayEpisode: (EpisodeItem) -> Unit,
@@ -3264,18 +3456,37 @@ private fun DetailScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (detail.cast.isNotBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "Reparto: ${detail.cast}",
-                                    color = XuperColors.TextMuted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                val actors = remember(detail.cast) {
+                                    detail.cast.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.take(8)
+                                }
+                                if (actors.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "X-RAY • REPARTO (toca para ver filmografía)",
+                                        color = XuperColors.GoldHighlight,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 1.sp
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(actors, key = { "actor_$it" }) { actor ->
+                                            FilterChipTv(
+                                                label = "🎭 $actor",
+                                                selected = false,
+                                                onClick = { onSearchActor(actor) }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         Spacer(Modifier.height(14.dp))
+
+                        val movieDownload = remember(downloads, detail.contentId) {
+                            downloads.firstOrNull { it.downloadId == detail.contentId }
+                        }
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             item {
@@ -3299,6 +3510,27 @@ private fun DetailScreen(
                                     )
                                 }
                             }
+                            if (!detail.isSeries) {
+                                item {
+                                    val dlLabel = when (movieDownload?.status) {
+                                        DownloadStatus.COMPLETED -> "✓ Ver Offline"
+                                        DownloadStatus.DOWNLOADING -> "⬇ ${movieDownload.progressPercent}%"
+                                        else -> "⬇ Descargar"
+                                    }
+                                    TvActionButton(
+                                        label = dlLabel,
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = {
+                                            if (movieDownload?.status == DownloadStatus.COMPLETED) {
+                                                onPlayOfflineDownload(movieDownload)
+                                            } else {
+                                                onDownloadMovie()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                             item {
                                 TvActionButton(
                                     label = if (isFavorite) "En Mi Lista" else "Mi Lista",
@@ -3306,6 +3538,22 @@ private fun DetailScreen(
                                     icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
                                     modifier = heroKeepTopModifier,
                                     onClick = onToggleFavorite
+                                )
+                            }
+                            item {
+                                TvActionButton(
+                                    label = if (userRating == 1) "👍 Te gustó" else "👍 Me gustó",
+                                    primary = userRating == 1,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = { onSetRating(1) }
+                                )
+                            }
+                            item {
+                                TvActionButton(
+                                    label = if (userRating == -1) "👎 Oculto" else "👎 No es para mí",
+                                    primary = false,
+                                    modifier = heroKeepTopModifier,
+                                    onClick = { onSetRating(-1) }
                                 )
                             }
                             item {
@@ -3451,6 +3699,29 @@ private fun DetailScreen(
                                             ) {
                                                 Text(ep.duration, color = XuperColors.TextWarm, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                                             }
+                                        }
+                                        val epDl = downloads.firstOrNull { it.downloadId == ep.contentId }
+                                        val epDlLabel = when (epDl?.status) {
+                                            DownloadStatus.COMPLETED -> "✓ OFFLINE"
+                                            DownloadStatus.DOWNLOADING -> "⬇ ${epDl.progressPercent}%"
+                                            else -> "⬇"
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .background(
+                                                    if (epDl?.status == DownloadStatus.COMPLETED) Color(0xDD059669) else Color(0xBB0A0A0F),
+                                                    RoundedCornerShape(6.dp)
+                                                )
+                                                .clickable {
+                                                    if (epDl?.status == DownloadStatus.COMPLETED) {
+                                                        onPlayOfflineDownload(epDl)
+                                                    } else {
+                                                        onDownloadEpisode(ep)
+                                                    }
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(epDlLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
                                         }
                                     }
                                     // Top-right Watched or In-Progress status badge

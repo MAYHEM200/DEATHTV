@@ -60,9 +60,17 @@ data class ProfileData(
     val themePresetId: String = "CRIMSON",
     val watchedEpisodes: Set<String> = emptySet(),
     val episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
+    val ratings: Map<String, Int> = emptyMap(), // contentId -> +1 (like) | -1 (dislike)
+    val heroAutoPreview: Boolean = true,
     val subtitleSize: String = "MEDIUM",
     val subtitleColor: String = "WHITE",
     val preferredAudioLang: String = "es"
+)
+
+data class CloudSyncConfig(
+    val githubToken: String = "",
+    val gistId: String = "",
+    val lastSyncedAt: Long = 0L
 )
 
 class ProfileStore(context: Context) {
@@ -327,6 +335,17 @@ class ProfileStore(context: Context) {
             }
         }
 
+        val ratingsMap = HashMap<String, Int>()
+        val rObj = pObj.optJSONObject("ratings")
+        if (rObj != null) {
+            val keys = rObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = rObj.optInt(k, 0)
+                if (v != 0) ratingsMap[k] = v
+            }
+        }
+
         return ProfileData(
             history = history.sortedByDescending { it.updatedAt },
             favorites = favorites,
@@ -337,6 +356,8 @@ class ProfileStore(context: Context) {
             themePresetId = pObj.optString("themePresetId", "CRIMSON"),
             watchedEpisodes = watched,
             episodeProgress = epProgMap,
+            ratings = ratingsMap,
+            heroAutoPreview = pObj.optBoolean("heroAutoPreview", true),
             subtitleSize = pObj.optString("subtitleSize", "MEDIUM"),
             subtitleColor = pObj.optString("subtitleColor", "WHITE"),
             preferredAudioLang = pObj.optString("preferredAudioLang", "es")
@@ -410,12 +431,186 @@ class ProfileStore(context: Context) {
             epProgJson.put(k, JSONObject().put("pos", v.positionMs).put("dur", v.durationMs))
         }
         pObj.put("episodeProgress", epProgJson)
+        val ratingsJson = JSONObject()
+        data.ratings.entries.take(500).forEach { (k, v) -> ratingsJson.put(k, v) }
+        pObj.put("ratings", ratingsJson)
+        pObj.put("heroAutoPreview", data.heroAutoPreview)
         pObj.put("subtitleSize", data.subtitleSize)
         pObj.put("subtitleColor", data.subtitleColor)
         pObj.put("preferredAudioLang", data.preferredAudioLang)
 
         dataRoot.put(profileId, pObj)
         save()
+    }
+
+    @Synchronized
+    fun setRating(profileId: String, contentId: String, rating: Int): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.ratings.toMutableMap()
+        if (next[contentId] == rating || rating == 0) {
+            next.remove(contentId)
+        } else {
+            next[contentId] = rating
+        }
+        val updated = current.copy(ratings = next)
+        saveProfileData(profileId, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun setHeroAutoPreview(profileId: String, enabled: Boolean): ProfileData {
+        val current = getProfileData(profileId)
+        val updated = current.copy(heroAutoPreview = enabled)
+        saveProfileData(profileId, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun getCloudSyncConfig(): CloudSyncConfig {
+        val c = rootJson.optJSONObject("cloudSync") ?: return CloudSyncConfig()
+        return CloudSyncConfig(
+            githubToken = c.optString("githubToken", ""),
+            gistId = c.optString("gistId", ""),
+            lastSyncedAt = c.optLong("lastSyncedAt", 0L)
+        )
+    }
+
+    @Synchronized
+    fun saveCloudSyncConfig(config: CloudSyncConfig) {
+        val c = JSONObject().apply {
+            put("githubToken", config.githubToken.trim())
+            put("gistId", config.gistId.trim())
+            put("lastSyncedAt", config.lastSyncedAt)
+        }
+        rootJson.put("cloudSync", c)
+        save()
+    }
+
+    @Synchronized
+    fun exportRawJson(): String {
+        val copy = JSONObject(rootJson.toString())
+        // Never export sensitive GitHub token inside synced payload
+        copy.remove("cloudSync")
+        return copy.toString()
+    }
+
+    @Synchronized
+    fun mergeFromRemoteJson(rawJson: String): Int {
+        val remote = JSONObject(rawJson)
+        val remoteProfiles = remote.optJSONArray("profiles") ?: return 0
+        val localProfiles = getProfiles().associateBy { it.id }.toMutableMap()
+        for (i in 0 until remoteProfiles.length()) {
+            val po = remoteProfiles.optJSONObject(i) ?: continue
+            val id = po.optString("id", "")
+            if (id.isNotBlank() && !localProfiles.containsKey(id)) {
+                localProfiles[id] = UserProfile(
+                    id = id,
+                    name = po.optString("name", "Perfil"),
+                    colorHex = po.optLong("colorHex", AVATAR_COLORS.first()),
+                    isKids = po.optBoolean("isKids", false),
+                    pin = po.optString("pin", ""),
+                    avatarStyle = po.optString("avatarStyle", "CLASSIC")
+                )
+            }
+        }
+        val pArr = JSONArray()
+        localProfiles.values.forEach { pArr.put(profileToJson(it)) }
+        rootJson.put("profiles", pArr)
+
+        val remoteDataRoot = remote.optJSONObject("data") ?: JSONObject()
+        val rKeys = remoteDataRoot.keys()
+        var mergedCount = 0
+        while (rKeys.hasNext()) {
+            val pid = rKeys.next()
+            val remoteObj = remoteDataRoot.optJSONObject(pid) ?: continue
+            val localData = getProfileData(pid)
+
+            // Parse remote history and merge by newest updatedAt
+            val mergedHistoryMap = localData.history.associateBy { it.item.contentId }.toMutableMap()
+            val rhArr = remoteObj.optJSONArray("history")
+            if (rhArr != null) {
+                for (i in 0 until rhArr.length()) {
+                    val ho = rhArr.optJSONObject(i) ?: continue
+                    val item = jsonToMediaItem(ho.optJSONObject("item") ?: continue) ?: continue
+                    val entry = WatchHistoryEntry(
+                        item = item,
+                        positionMs = ho.optLong("positionMs", 0L),
+                        durationMs = ho.optLong("durationMs", 0L),
+                        episodeLabel = ho.optString("episodeLabel", ""),
+                        episodeContentId = ho.optString("episodeContentId", ""),
+                        seasonNumber = ho.optInt("seasonNumber", 1),
+                        episodeNumber = ho.optInt("episodeNumber", 0),
+                        episodeTitle = ho.optString("episodeTitle", ""),
+                        updatedAt = ho.optLong("updatedAt", 0L)
+                    )
+                    val existing = mergedHistoryMap[item.contentId]
+                    if (existing == null || entry.updatedAt > existing.updatedAt) {
+                        mergedHistoryMap[item.contentId] = entry
+                    }
+                }
+            }
+
+            // Merge favorites (union)
+            val mergedFavs = localData.favorites.associateBy { it.contentId }.toMutableMap()
+            val rfArr = remoteObj.optJSONArray("favorites")
+            if (rfArr != null) {
+                for (i in 0 until rfArr.length()) {
+                    val item = rfArr.optJSONObject(i)?.let { jsonToMediaItem(it) } ?: continue
+                    mergedFavs.putIfAbsent(item.contentId, item)
+                }
+            }
+
+            // Merge watchedEpisodes (union)
+            val mergedWatched = localData.watchedEpisodes.toMutableSet()
+            val rwArr = remoteObj.optJSONArray("watchedEpisodes")
+            if (rwArr != null) {
+                for (i in 0 until rwArr.length()) {
+                    val wid = rwArr.optString(i, "")
+                    if (wid.isNotBlank()) mergedWatched.add(wid)
+                }
+            }
+
+            // Merge episodeProgress (keep furthest progress)
+            val mergedEpProg = localData.episodeProgress.toMutableMap()
+            val repObj = remoteObj.optJSONObject("episodeProgress")
+            if (repObj != null) {
+                val epKeys = repObj.keys()
+                while (epKeys.hasNext()) {
+                    val ek = epKeys.next()
+                    val ev = repObj.optJSONObject(ek) ?: continue
+                    val remoteEp = EpisodeProgress(ev.optLong("pos", 0L), ev.optLong("dur", 0L))
+                    val localEp = mergedEpProg[ek]
+                    if (localEp == null || remoteEp.positionMs > localEp.positionMs) {
+                        mergedEpProg[ek] = remoteEp
+                    }
+                }
+            }
+
+            // Merge ratings
+            val mergedRatings = localData.ratings.toMutableMap()
+            val rrObj = remoteObj.optJSONObject("ratings")
+            if (rrObj != null) {
+                val rk = rrObj.keys()
+                while (rk.hasNext()) {
+                    val k = rk.next()
+                    val v = rrObj.optInt(k, 0)
+                    if (v != 0) mergedRatings.putIfAbsent(k, v)
+                }
+            }
+
+            saveProfileData(
+                pid,
+                localData.copy(
+                    history = mergedHistoryMap.values.sortedByDescending { it.updatedAt }.take(50),
+                    favorites = mergedFavs.values.toList(),
+                    watchedEpisodes = mergedWatched,
+                    episodeProgress = mergedEpProg,
+                    ratings = mergedRatings
+                )
+            )
+            mergedCount++
+        }
+        return mergedCount
     }
 
     @Synchronized

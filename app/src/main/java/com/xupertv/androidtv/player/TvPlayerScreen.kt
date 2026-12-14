@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -111,9 +112,11 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.xupertv.androidtv.data.live.EpgAndLiveHelper
+import com.xupertv.androidtv.data.model.EpisodeItem
 import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.network.XuperHttpClient
+import com.xupertv.androidtv.data.profile.EpisodeProgress
 import com.xupertv.androidtv.ui.theme.XuperColors
 import kotlinx.coroutines.delay
 
@@ -133,11 +136,19 @@ fun TvPlayerScreen(
     currentChannelCode: String = "",
     lastLiveChannel: LiveChannel? = null,
     nextEpisodeTitle: String? = null,
+    episodes: List<EpisodeItem> = emptyList(),
+    currentEpisodeId: String = "",
+    watchedEpisodes: Set<String> = emptySet(),
+    episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
+    castInfo: String = "",
+    synopsisInfo: String = "",
     subtitleSize: String = "MEDIUM",
     subtitleColor: String = "WHITE",
     preferredAudioLang: String = "es",
     onUpdateSubtitlePrefs: ((size: String?, color: String?, audioLang: String?) -> Unit)? = null,
     onPlayNextEpisode: (() -> Unit)? = null,
+    onSelectEpisode: ((EpisodeItem) -> Unit)? = null,
+    onPrefetchNextEpisode: (() -> Unit)? = null,
     onZapChannel: ((LiveChannel) -> Unit)? = null,
     onSwapLastChannel: (() -> Unit)? = null,
     onMinimizePip: (() -> Unit)? = null,
@@ -256,8 +267,14 @@ fun TvPlayerScreen(
         )
     }
 
+    var showEpisodesDrawer by remember { mutableStateOf(false) }
+    var showXRayPanel by remember { mutableStateOf(false) }
+    var nextEpPrefetched by remember(stream.url) { mutableStateOf(false) }
+
     BackHandler {
         when {
+            showEpisodesDrawer -> showEpisodesDrawer = false
+            showXRayPanel -> showXRayPanel = false
             showChannelDrawer -> showChannelDrawer = false
             showTracksPanel -> showTracksPanel = false
             else -> exitPlayer()
@@ -445,9 +462,13 @@ fun TvPlayerScreen(
                     onSaveProgress?.invoke(positionMs, durationMs)
                 }
             }
-            if (!stream.isLive && durationMs > 30_000L && !nextEpisodeTitle.isNullOrBlank() && !nextEpDismissed) {
+            if (!stream.isLive && durationMs > 30_000L && !nextEpisodeTitle.isNullOrBlank()) {
                 val remaining = durationMs - positionMs
-                if (remaining in 1..15_000L) {
+                if (remaining in 1..35_000L && !nextEpPrefetched) {
+                    nextEpPrefetched = true
+                    onPrefetchNextEpisode?.invoke()
+                }
+                if (remaining in 1..15_000L && !nextEpDismissed) {
                     showNextEpPrompt = true
                 }
             }
@@ -468,8 +489,8 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, overlayInteractionTick) {
-        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel) {
+    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, showEpisodesDrawer, showXRayPanel, overlayInteractionTick) {
+        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel && !showEpisodesDrawer && !showXRayPanel) {
             delay(5500L)
             showOverlay = false
         }
@@ -968,6 +989,26 @@ fun TvPlayerScreen(
                                 overlayInteractionTick++
                             }
                         }
+                        if (episodes.size > 1 && onSelectEpisode != null) {
+                            item(key = "ctrl_episodes") {
+                                PlayerHudChip("Episodios (${episodes.size})", Icons.Default.List) {
+                                    showEpisodesDrawer = !showEpisodesDrawer
+                                    showXRayPanel = false
+                                    showTracksPanel = false
+                                    overlayInteractionTick++
+                                }
+                            }
+                        }
+                        if (castInfo.isNotBlank() || synopsisInfo.isNotBlank()) {
+                            item(key = "ctrl_xray") {
+                                PlayerHudChip("X-Ray") {
+                                    showXRayPanel = !showXRayPanel
+                                    showEpisodesDrawer = false
+                                    showTracksPanel = false
+                                    overlayInteractionTick++
+                                }
+                            }
+                        }
                     } else if (liveChannels.isNotEmpty()) {
                         item(key = "ctrl_channels") {
                             PlayerHudChip("Canales", Icons.Default.List) {
@@ -1189,6 +1230,158 @@ fun TvPlayerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Netflix/Max-style In-Player Episodes Drawer
+        AnimatedVisibility(
+            visible = showEpisodesDrawer && episodes.isNotEmpty() && onSelectEpisode != null,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xF20A0A0F))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Episodios (${episodes.size})",
+                        color = XuperColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    PlayerHudChip("Cerrar") { showEpisodesDrawer = false }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(episodes, key = { it.contentId }) { ep ->
+                        val isCurrent = ep.contentId == currentEpisodeId
+                        val epProg = episodeProgress[ep.contentId]
+                        val isWatched = watchedEpisodes.contains(ep.contentId) || (epProg != null && epProg.progressFraction >= 0.92f)
+                        val isInProgress = !isWatched && epProg != null && epProg.positionMs > 5_000L
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isCurrent) XuperColors.GoldPrimary.copy(alpha = 0.22f) else Color(0xFF15151E),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .border(
+                                    width = if (isCurrent) 2.dp else 1.dp,
+                                    color = if (isCurrent) XuperColors.GoldPrimary else XuperColors.BorderSubtle,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    showEpisodesDrawer = false
+                                    if (!isCurrent) {
+                                        onSaveProgress?.invoke(exoPlayer.currentPosition.coerceAtLeast(0L), exoPlayer.duration.coerceAtLeast(0L))
+                                        onSelectEpisode?.invoke(ep)
+                                    }
+                                }
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isCurrent) "▶ EP ${ep.number} (ACTUAL)" else "EP ${ep.number}",
+                                    color = if (isCurrent) XuperColors.GoldHighlight else XuperColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                if (isWatched) {
+                                    Text("✓ VISTO", color = Color(0xFF10B981), fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                } else if (isInProgress && epProg != null) {
+                                    Text(formatTime(epProg.positionMs), color = XuperColors.GoldHighlight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text(
+                                text = ep.title,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isInProgress || isWatched) {
+                                LinearProgressIndicator(
+                                    progress = { if (isWatched) 1f else (epProg?.progressFraction ?: 0f).coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                                    color = if (isWatched) Color(0xFF10B981) else XuperColors.GoldPrimary,
+                                    trackColor = Color(0x33FFFFFF)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Prime Video-style X-Ray Cast & Synopsis Overlay
+        AnimatedVisibility(
+            visible = showXRayPanel,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { -it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { -it }),
+            modifier = Modifier.align(Alignment.CenterStart)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xEE0A0A0F))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("X-RAY • REPARTO", color = XuperColors.GoldPrimary, fontSize = 14.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                    PlayerHudChip("Cerrar") { showXRayPanel = false }
+                }
+                Text(stream.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2)
+                if (castInfo.isNotBlank()) {
+                    Text("En escena / Elenco", color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    val actors = remember(castInfo) { castInfo.split(",", ";").map { it.trim() }.filter { it.isNotBlank() }.take(8) }
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        items(actors) { actor ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF161620), RoundedCornerShape(8.dp))
+                                    .border(1.dp, XuperColors.BorderSubtle, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("🎭 $actor", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                if (synopsisInfo.isNotBlank()) {
+                    Text("Sinopsis", color = XuperColors.GoldHighlight, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(synopsisInfo, color = XuperColors.TextWarm, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
