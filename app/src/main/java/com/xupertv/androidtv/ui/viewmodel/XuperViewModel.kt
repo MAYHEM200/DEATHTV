@@ -1566,6 +1566,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     seasonNumber = seasonNum,
                     episodeNumber = targetEp?.number ?: 0,
                     episodeTitle = targetEp?.title.orEmpty(),
+                    streamUrl = stream.url,
+                    isHls = stream.isHls,
                     startPositionMs = 0L
                 )
 
@@ -1618,13 +1620,31 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             try {
-                val stream = repo.resolveVod(
-                    contentId = room.episodeContentId.ifBlank { room.contentId },
-                    seriesContentId = room.contentId,
-                    title = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title,
-                    source = room.source,
-                    episodeNumber = room.episodeNumber.coerceAtLeast(1)
-                )
+                val resolvedTitle = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title
+                val resolved = runCatching {
+                    repo.resolveVod(
+                        contentId = room.episodeContentId.ifBlank { room.contentId },
+                        seriesContentId = room.contentId,
+                        title = resolvedTitle,
+                        source = room.source,
+                        episodeNumber = room.episodeNumber.coerceAtLeast(1)
+                    )
+                }.getOrNull()
+
+                val stream = when {
+                    room.streamUrl.isNotBlank() && resolved != null -> resolved.copy(
+                        url = room.streamUrl,
+                        backupUrls = (listOf(resolved.url) + resolved.backupUrls).distinct().filter { it != room.streamUrl }
+                    )
+                    room.streamUrl.isNotBlank() -> ResolvedStream(
+                        title = resolvedTitle,
+                        url = room.streamUrl,
+                        isLive = false,
+                        isHls = room.isHls
+                    )
+                    resolved != null -> resolved
+                    else -> throw Exception("Stream no disponible")
+                }
                 val elapsed = if (room.isPlaying) (System.currentTimeMillis() - room.updatedAt).coerceIn(0L, 15_000L) else 0L
                 val startPos = (room.positionMs + elapsed).coerceAtLeast(0L)
                 val sourceItem = MediaItem(
@@ -1661,13 +1681,31 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncGuestToHostEpisode(room: JamRoomState) {
         viewModelScope.launch {
             try {
-                val stream = repo.resolveVod(
-                    contentId = room.episodeContentId.ifBlank { room.contentId },
-                    seriesContentId = room.contentId,
-                    title = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title,
-                    source = room.source,
-                    episodeNumber = room.episodeNumber.coerceAtLeast(1)
-                )
+                val resolvedTitle = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title
+                val resolved = runCatching {
+                    repo.resolveVod(
+                        contentId = room.episodeContentId.ifBlank { room.contentId },
+                        seriesContentId = room.contentId,
+                        title = resolvedTitle,
+                        source = room.source,
+                        episodeNumber = room.episodeNumber.coerceAtLeast(1)
+                    )
+                }.getOrNull()
+
+                val stream = when {
+                    room.streamUrl.isNotBlank() && resolved != null -> resolved.copy(
+                        url = room.streamUrl,
+                        backupUrls = (listOf(resolved.url) + resolved.backupUrls).distinct().filter { it != room.streamUrl }
+                    )
+                    room.streamUrl.isNotBlank() -> ResolvedStream(
+                        title = resolvedTitle,
+                        url = room.streamUrl,
+                        isLive = false,
+                        isHls = room.isHls
+                    )
+                    resolved != null -> resolved
+                    else -> throw Exception("Stream no disponible")
+                }
                 _uiState.update { s ->
                     val prevPb = s.activePlayback ?: return@update s
                     s.copy(

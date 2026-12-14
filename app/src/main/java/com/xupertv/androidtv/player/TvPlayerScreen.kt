@@ -506,29 +506,41 @@ fun TvPlayerScreen(
         }
     }
 
-    // Jam Host periodic & immediate sync heartbeat
+    // Jam Host periodic & immediate sync heartbeat (only when playback is READY so we don't spam 0ms while loading)
     LaunchedEffect(jamRoom?.code, jamRoom?.isHost, isPlaying, speedIndex) {
         if (jamRoom != null && jamRoom.isHost) {
-            onJamHostSync?.invoke(isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], true)
+            if (exoPlayer.playbackState == Player.STATE_READY) {
+                onJamHostSync?.invoke(isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], true)
+            }
             while (true) {
                 delay(2_500L)
-                onJamHostSync?.invoke(exoPlayer.isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], false)
+                if (exoPlayer.playbackState == Player.STATE_READY) {
+                    onJamHostSync?.invoke(exoPlayer.isPlaying, exoPlayer.currentPosition.coerceAtLeast(0L), speeds[speedIndex], false)
+                }
             }
         }
     }
 
-    // Jam Guest automatic sync to Host (Play/Pause + Drift correction > 2.4s)
-    LaunchedEffect(jamRoom?.updatedAt, jamRoom?.isPlaying, jamRoom?.positionMs, jamRoom?.playbackSpeed) {
+    // Jam Guest automatic sync to Host (NEVER seek while buffering/connecting, plus 5s cooldown!)
+    var lastGuestSeekMs by remember(stream.url) { mutableLongStateOf(0L) }
+    LaunchedEffect(jamRoom?.updatedAt, jamRoom?.isPlaying, jamRoom?.positionMs, jamRoom?.playbackSpeed, isBuffering) {
         if (jamRoom != null && !jamRoom.isHost) {
+            // Only sync once ExoPlayer has finished connecting and is actually READY
+            if (exoPlayer.playbackState != Player.STATE_READY) return@LaunchedEffect
+
             if (exoPlayer.playWhenReady != jamRoom.isPlaying) {
                 exoPlayer.playWhenReady = jamRoom.isPlaying
                 floatingJamBanner = "🎉 ${jamRoom.hostName} ${if (jamRoom.isPlaying) "reanudó ▶" else "pausó ⏸"}"
             }
-            val elapsed = if (jamRoom.isPlaying) (System.currentTimeMillis() - jamRoom.updatedAt).coerceIn(0L, 12_000L) else 0L
-            val targetPos = (jamRoom.positionMs + elapsed).coerceAtLeast(0L)
-            if (kotlin.math.abs(exoPlayer.currentPosition - targetPos) > 2_400L) {
-                exoPlayer.seekTo(targetPos)
-                floatingJamBanner = "🔄 Sincronizado con ${jamRoom.hostName}"
+            val now = System.currentTimeMillis()
+            if (now - lastGuestSeekMs >= 5_000L) {
+                val elapsed = if (jamRoom.isPlaying) (now - jamRoom.updatedAt).coerceIn(0L, 12_000L) else 0L
+                val targetPos = (jamRoom.positionMs + elapsed).coerceAtLeast(0L)
+                if (kotlin.math.abs(exoPlayer.currentPosition - targetPos) > 3_200L) {
+                    lastGuestSeekMs = now
+                    exoPlayer.seekTo(targetPos)
+                    floatingJamBanner = "🔄 Sincronizado con ${jamRoom.hostName}"
+                }
             }
         }
     }

@@ -42,6 +42,8 @@ data class JamRoomState(
     val seasonNumber: Int = 1,
     val episodeNumber: Int = 0,
     val episodeTitle: String = "",
+    val streamUrl: String = "",
+    val isHls: Boolean = false,
     val isPlaying: Boolean = true,
     val positionMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
@@ -89,6 +91,8 @@ class JamSessionManager {
         seasonNumber: Int = 1,
         episodeNumber: Int = 0,
         episodeTitle: String = "",
+        streamUrl: String = "",
+        isHls: Boolean = false,
         startPositionMs: Long = 0L
     ): Result<JamRoomState> = withContext(Dispatchers.IO) {
         try {
@@ -109,6 +113,8 @@ class JamSessionManager {
                 put("seasonNumber", seasonNumber)
                 put("episodeNumber", episodeNumber)
                 put("episodeTitle", episodeTitle)
+                put("streamUrl", streamUrl)
+                put("isHls", isHls)
                 put("isPlaying", true)
                 put("positionMs", startPositionMs)
                 put("playbackSpeed", 1.0)
@@ -379,6 +385,8 @@ class JamSessionManager {
                 seasonNumber = o.optInt("seasonNumber", 1),
                 episodeNumber = o.optInt("episodeNumber", 0),
                 episodeTitle = o.optString("episodeTitle", ""),
+                streamUrl = o.optString("streamUrl", ""),
+                isHls = o.optBoolean("isHls", false),
                 isPlaying = o.optBoolean("isPlaying", true),
                 positionMs = o.optLong("positionMs", 0L),
                 playbackSpeed = o.optDouble("playbackSpeed", 1.0).toFloat(),
