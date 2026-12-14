@@ -919,15 +919,17 @@ private fun MobileBottomNavBar(
                 NavTab.SETTINGS -> Icons.Default.Settings
             }
             val shortLabel = when (tab) {
-                NavTab.LIVE -> "En Vivo"
+                NavTab.MOVIES -> "Cine"
+                NavTab.LIVE -> "TV"
+                NavTab.MY_LIST -> "Lista"
                 else -> tab.label
             }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { onSelectTab(tab) }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 5.dp, horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -935,14 +937,15 @@ private fun MobileBottomNavBar(
                     imageVector = icon,
                     contentDescription = shortLabel,
                     tint = if (selected) XuperColors.GoldPrimary else XuperColors.TextSecondary,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(19.dp)
                 )
                 Text(
                     text = shortLabel,
                     color = if (selected) Color.White else XuperColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -2073,105 +2076,143 @@ private fun JamLobbyContent(
     firstFocusRequester: FocusRequester,
     onJoinJam: (String) -> Unit
 ) {
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     var codeInput by remember { mutableStateOf("") }
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .padding(horizontal = if (isCompact) 4.dp else 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 18.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        Text(
-            text = "🎉 DEATH TV Jam • Watch Party",
-            color = XuperColors.TextPrimary,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-        Text(
-            text = "Mira películas y series sincronizado en tiempo real con amigos en TV o celular (estilo Rave), con chat y reacciones en vivo.",
-            color = XuperColors.TextSecondary,
-            fontSize = 14.sp
-        )
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = XuperColors.SurfaceCard,
-            border = BorderStroke(1.5.dp, XuperColors.GoldPrimary.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Unirse a una Sala Jam",
-                    color = XuperColors.GoldHighlight,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    text = "🎉 DEATH TV Jam",
+                    color = XuperColors.TextPrimary,
+                    fontSize = if (isCompact) 22.sp else 28.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { codeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
-                        singleLine = true,
-                        placeholder = { Text("Código de 6 letras (ej. DTH7K2)", color = XuperColors.TextMuted) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { if (!isJoining) onJoinJam(codeInput) }),
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(firstFocusRequester),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = XuperColors.GoldPrimary,
-                            unfocusedBorderColor = XuperColors.BorderSubtle
-                        )
-                    )
-                    TvActionButton(
-                        label = if (isJoining) "Conectando..." else "Unirse ahora",
-                        primary = true,
-                        icon = Icons.Default.PlayArrow,
-                        onClick = { if (!isJoining) onJoinJam(codeInput) }
-                    )
-                }
-                if (!error.isNullOrBlank()) {
-                    Text(error, color = Color(0xFFF87171), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
                 Text(
-                    text = "Entrando como: $profileName • Servidor: jam-death-tv (Firebase Tiempo Real)",
-                    color = XuperColors.TextMuted,
-                    fontSize = 12.sp
+                    text = "Mira películas y series sincronizado en tiempo real con amigos en TV o celular (estilo Rave), con chat y reacciones en vivo.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = if (isCompact) 12.sp else 14.sp,
+                    lineHeight = if (isCompact) 17.sp else 20.sp
                 )
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0x8814141D),
-            border = BorderStroke(1.dp, XuperColors.BorderSubtle),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = XuperColors.SurfaceCard,
+                border = BorderStroke(1.5.dp, XuperColors.GoldPrimary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "¿Cómo crear tu propia Sala Jam?",
-                    color = XuperColors.TextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "1. Abre cualquier película o serie y pulsa el botón \"🎉 Crear Jam\".\n" +
-                        "2. Verás el código de 6 letras arriba a la derecha del reproductor.\n" +
-                        "3. Comparte el código con tus amigos: al pausar, adelantar o cambiar de episodio, todos se sincronizan contigo al instante.",
-                    color = XuperColors.TextWarm,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp
-                )
+                Column(
+                    modifier = Modifier.padding(if (isCompact) 14.dp else 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Unirse a una Sala Jam",
+                        color = XuperColors.GoldHighlight,
+                        fontSize = if (isCompact) 16.sp else 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isCompact) {
+                        OutlinedTextField(
+                            value = codeInput,
+                            onValueChange = { codeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
+                            singleLine = true,
+                            placeholder = { Text("Código de 6 letras (ej. DTH7K2)", color = XuperColors.TextMuted, fontSize = 13.sp) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { if (!isJoining) onJoinJam(codeInput) }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(firstFocusRequester),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = XuperColors.GoldPrimary,
+                                unfocusedBorderColor = XuperColors.BorderSubtle
+                            )
+                        )
+                        TvActionButton(
+                            label = if (isJoining) "Conectando..." else "Unirse ahora",
+                            primary = true,
+                            icon = Icons.Default.PlayArrow,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { if (!isJoining) onJoinJam(codeInput) }
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = codeInput,
+                                onValueChange = { codeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
+                                singleLine = true,
+                                placeholder = { Text("Código de 6 letras (ej. DTH7K2)", color = XuperColors.TextMuted) },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { if (!isJoining) onJoinJam(codeInput) }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(firstFocusRequester),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = XuperColors.GoldPrimary,
+                                    unfocusedBorderColor = XuperColors.BorderSubtle
+                                )
+                            )
+                            TvActionButton(
+                                label = if (isJoining) "Conectando..." else "Unirse ahora",
+                                primary = true,
+                                icon = Icons.Default.PlayArrow,
+                                onClick = { if (!isJoining) onJoinJam(codeInput) }
+                            )
+                        }
+                    }
+                    if (!error.isNullOrBlank()) {
+                        Text(error, color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        text = "Perfil: $profileName • Servidor: jam-death-tv",
+                        color = XuperColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0x8814141D),
+                border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(if (isCompact) 14.dp else 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "¿Cómo crear tu propia Sala Jam?",
+                        color = XuperColors.TextPrimary,
+                        fontSize = if (isCompact) 14.sp else 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "1. Abre cualquier película o serie y pulsa \"🎉 Crear Jam\".\n" +
+                            "2. Verás el código de 6 letras arriba a la derecha del reproductor.\n" +
+                            "3. Comparte el código con tus amigos para ver sincronizados con chat y reacciones.",
+                        color = XuperColors.TextWarm,
+                        fontSize = if (isCompact) 12.sp else 13.sp,
+                        lineHeight = if (isCompact) 18.sp else 20.sp
+                    )
+                }
             }
         }
     }
@@ -2384,9 +2425,13 @@ private fun MediaPosterCard(
         label = "posterScale"
     )
 
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val cardWidth = if (isCompact) 110.dp else 146.dp
+    val cardHeight = if (isCompact) 158.dp else 206.dp
+
     Column(
         modifier = modifier
-            .width(146.dp)
+            .width(cardWidth)
             .scale(scale)
             .onTvSelectKey {
                 TvSoundFx.playClick(view)
@@ -2400,7 +2445,7 @@ private fun MediaPosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(206.dp)
+                .height(cardHeight)
                 .shadow(if (focused) 14.dp else 2.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
                 .background(XuperColors.SurfaceCard)
@@ -3145,6 +3190,7 @@ private fun TvActionButton(
         else -> XuperColors.SurfaceCard
     }
 
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     Button(
         onClick = {
             TvSoundFx.playClick(view)
@@ -3152,21 +3198,29 @@ private fun TvActionButton(
         },
         interactionSource = interactionSource,
         modifier = modifier
-            .height(48.dp)
+            .height(if (isCompact) 40.dp else 48.dp)
             .scale(scale)
             .onTvSelectKey {
                 TvSoundFx.playClick(view)
                 onClick()
             },
         shape = RoundedCornerShape(10.dp),
+        contentPadding = if (isCompact) PaddingValues(horizontal = 12.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
         border = if (focused) BorderStroke(2.dp, XuperColors.FocusWhite) else BorderStroke(1.dp, XuperColors.BorderSubtle),
         colors = ButtonDefaults.buttonColors(containerColor = containerColor)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Color.White)
-            Spacer(Modifier.width(6.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(if (isCompact) 17.dp else 20.dp))
+            Spacer(Modifier.width(if (isCompact) 4.dp else 6.dp))
         }
-        Text(label, color = Color.White, fontWeight = FontWeight.Bold)
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = if (isCompact) 12.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -3235,11 +3289,12 @@ private fun ContinueWatchingCard(
         }
     }
 
-    Column(modifier = modifier.width(268.dp)) {
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    Column(modifier = modifier.width(if (isCompact) 210.dp else 268.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .height(if (isCompact) 118.dp else 148.dp)
                 .scale(scale)
                 .shadow(if (focused) 18.dp else 6.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
@@ -3784,8 +3839,8 @@ private fun DetailScreen(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .width(280.dp)
-                                        .height(160.dp)
+                                        .width(if (isCompact) 216.dp else 280.dp)
+                                        .height(if (isCompact) 124.dp else 160.dp)
                                         .scale(scale)
                                         .shadow(if (focused) 16.dp else 4.dp, RoundedCornerShape(14.dp))
                                         .clip(RoundedCornerShape(14.dp))

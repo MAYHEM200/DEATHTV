@@ -1285,7 +1285,7 @@ fun TvPlayerScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .width(340.dp)
+                    .width(if (isTvDevice) 340.dp else 264.dp)
                     .fillMaxHeight()
                     .background(Color(0xEE0B0B0E))
                     .border(1.dp, XuperColors.BorderSubtle)
@@ -1348,7 +1348,7 @@ fun TvPlayerScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .width(340.dp)
+                    .width(if (isTvDevice) 340.dp else 264.dp)
                     .fillMaxHeight()
                     .background(Color(0xF20A0A0F))
                     .border(1.dp, XuperColors.BorderSubtle)
@@ -1447,7 +1447,7 @@ fun TvPlayerScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .width(340.dp)
+                    .width(if (isTvDevice) 340.dp else 264.dp)
                     .fillMaxHeight()
                     .background(Color(0xEE0A0A0F))
                     .border(1.dp, XuperColors.BorderSubtle)
@@ -1556,7 +1556,7 @@ fun TvPlayerScreen(
             var chatInput by remember { mutableStateOf("") }
             Column(
                 modifier = Modifier
-                    .width(340.dp)
+                    .width(if (isTvDevice) 340.dp else 264.dp)
                     .fillMaxHeight()
                     .background(Color(0xF20A0A0F))
                     .border(1.dp, XuperColors.BorderSubtle)

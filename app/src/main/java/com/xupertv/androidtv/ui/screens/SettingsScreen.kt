@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,17 +94,23 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onClearCache: () -> Unit
 ) {
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     var m3uName by remember { mutableStateOf("") }
     var m3uUrl by remember { mutableStateOf("") }
     var pinInput by remember(activeProfile?.id) { mutableStateOf(activeProfile?.pin.orEmpty()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 18.dp),
         contentPadding = PaddingValues(bottom = 36.dp)
     ) {
         item {
-            Text("Ajustes y Diagnóstico", color = XuperColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Ajustes y Diagnóstico",
+                color = XuperColors.TextPrimary,
+                fontSize = if (isCompact) 21.sp else 26.sp,
+                fontWeight = FontWeight.Bold
+            )
             if (!statusMessage.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Text(statusMessage, color = XuperColors.GoldHighlight, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -213,7 +220,7 @@ fun SettingsScreen(
                         onValueChange = { lanPeerInput = it },
                         singleLine = true,
                         placeholder = { Text("IP del otro equipo (ej. 192.168.1.15)", color = XuperColors.TextMuted, fontSize = 12.sp) },
-                        modifier = Modifier.width(260.dp),
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(260.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
@@ -244,7 +251,7 @@ fun SettingsScreen(
                         onValueChange = { tokenInput = it },
                         singleLine = true,
                         placeholder = { Text("GitHub Token (ghp_...)", color = XuperColors.TextMuted, fontSize = 12.sp) },
-                        modifier = Modifier.width(240.dp),
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(240.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
@@ -257,7 +264,7 @@ fun SettingsScreen(
                         onValueChange = { gistInput = it },
                         singleLine = true,
                         placeholder = { Text("Gist ID (vacío = crear nuevo)", color = XuperColors.TextMuted, fontSize = 12.sp) },
-                        modifier = Modifier.width(220.dp),
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(220.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
@@ -287,16 +294,16 @@ fun SettingsScreen(
         if (activeProfile != null) {
             item {
                 SettingsCard("Seguridad y PIN Parental (${activeProfile.name})") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
                             value = pinInput,
                             onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(4) },
                             singleLine = true,
-                            placeholder = { Text("4 dígitos (vacío = sin PIN)", color = XuperColors.TextMuted) },
-                            modifier = Modifier.width(280.dp),
+                            placeholder = { Text("4 dígitos (vacío = sin PIN)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                            modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(280.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = XuperColors.TextPrimary,
                                 unfocusedTextColor = XuperColors.TextPrimary,
@@ -320,16 +327,16 @@ fun SettingsScreen(
         // 3. Custom IPTV M3U Lists
         item {
             SettingsCard("Listas IPTV M3U personalizadas") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = m3uName,
                         onValueChange = { m3uName = it },
                         singleLine = true,
-                        placeholder = { Text("Nombre", color = XuperColors.TextMuted) },
-                        modifier = Modifier.width(180.dp),
+                        placeholder = { Text("Nombre", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(180.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
@@ -341,8 +348,8 @@ fun SettingsScreen(
                         value = m3uUrl,
                         onValueChange = { m3uUrl = it },
                         singleLine = true,
-                        placeholder = { Text("https://.../lista.m3u", color = XuperColors.TextMuted) },
-                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("https://.../lista.m3u", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(300.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = XuperColors.TextPrimary,
                             unfocusedTextColor = XuperColors.TextPrimary,
