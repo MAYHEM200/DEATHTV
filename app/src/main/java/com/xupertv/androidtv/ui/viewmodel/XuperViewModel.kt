@@ -19,6 +19,7 @@ import com.xupertv.androidtv.data.model.SeasonItem
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.ProfileStore
 import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.data.profile.WatchHistoryEntry
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.data.repository.XuperRepository
 import com.xupertv.androidtv.tv.AndroidTvIntegration
@@ -71,6 +72,9 @@ data class ActivePlayback(
     val startPositionMs: Long = 0L,
     val episodeLabel: String = "",
     val episodeContentId: String = "",
+    val seasonNumber: Int = 1,
+    val episodeNumber: Int = 0,
+    val episodeTitle: String = "",
     val currentChannelCode: String = "",
     val currentLiveChannel: LiveChannel? = null,
     val nextEpisode: EpisodeItem? = null,
@@ -987,11 +991,48 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getHistoryEntry(contentId: String): WatchHistoryEntry? {
+        return _uiState.value.profileData.history.firstOrNull { it.item.contentId == contentId }
+    }
+
+    fun removeFromHistory(contentId: String) {
+        val p = _uiState.value.activeProfile ?: return
+        val updated = profileStore.removeFromHistory(p.id, contentId)
+        _uiState.update { it.copy(profileData = updated) }
+    }
+
     fun playMovie(detail: MediaDetail, resumeFromHistory: Boolean = true) {
         viewModelScope.launch {
-            val firstEp = detail.episodes.firstOrNull()
-            val secondEp = detail.episodes.getOrNull(1)
-            val epId = firstEp?.contentId ?: detail.contentId
+            val hist = if (resumeFromHistory) getHistoryEntry(detail.contentId) else null
+            val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
+
+            // Resolve the EXACT episode to resume (if series has saved progress)
+            var targetEp = detail.episodes.firstOrNull()
+            var resumeMs = 0L
+            if (detail.episodes.isNotEmpty() && hist != null) {
+                val matchedIdx = detail.episodes.indexOfFirst {
+                    (hist.episodeContentId.isNotBlank() && it.contentId == hist.episodeContentId) ||
+                        (hist.episodeNumber > 0 && it.number == hist.episodeNumber)
+                }
+                if (matchedIdx >= 0) {
+                    val finished = hist.durationMs > 0L && hist.progressFraction >= 0.92f
+                    if (finished && matchedIdx + 1 < detail.episodes.size) {
+                        // Netflix behavior: auto-advance to next episode if previous finished >92%
+                        targetEp = detail.episodes[matchedIdx + 1]
+                        resumeMs = 0L
+                    } else {
+                        targetEp = detail.episodes[matchedIdx]
+                        resumeMs = if (finished) 0L else hist.positionMs
+                    }
+                }
+            } else if (!detail.isSeries && hist != null) {
+                val finished = hist.durationMs > 0L && hist.progressFraction >= 0.92f
+                resumeMs = if (finished) 0L else hist.positionMs
+            }
+
+            val epIdx = if (targetEp != null) detail.episodes.indexOfFirst { it.contentId == targetEp.contentId } else -1
+            val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
+            val epId = targetEp?.contentId ?: detail.contentId
             val cacheKey = "${detail.source}:$epId"
             val prefetched = streamPrefetchCache[cacheKey]
                 ?.takeIf { (System.currentTimeMillis() - it.first) < 180_000L }
@@ -1003,12 +1044,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(error = null) }
             }
             try {
+                val displayTitle = if (targetEp != null) "${detail.title} • T${seasonNum}:E${targetEp.number}" else detail.title
                 val stream = prefetched ?: repo.resolveVod(
                     contentId = epId,
                     seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
-                    title = detail.title,
+                    title = displayTitle,
                     source = detail.source,
-                    episodeNumber = firstEp?.number ?: 1
+                    episodeNumber = targetEp?.number ?: 1
                 ).also {
                     streamPrefetchCache[cacheKey] = System.currentTimeMillis() to it
                 }
@@ -1022,7 +1064,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     year = detail.year,
                     source = detail.source
                 )
-                val resumeMs = if (resumeFromHistory) getResumePositionMs(detail.contentId) else 0L
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1030,9 +1071,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                             stream = stream,
                             sourceItem = sourceItem,
                             startPositionMs = resumeMs,
-                            episodeLabel = firstEp?.let { e -> "E${e.number}" }.orEmpty(),
-                            episodeContentId = firstEp?.contentId.orEmpty(),
-                            nextEpisode = secondEp,
+                            episodeLabel = targetEp?.let { e -> "T${seasonNum}:E${e.number}" }.orEmpty(),
+                            episodeContentId = targetEp?.contentId.orEmpty(),
+                            seasonNumber = seasonNum,
+                            episodeNumber = targetEp?.number ?: 0,
+                            episodeTitle = targetEp?.title.orEmpty(),
+                            nextEpisode = nextEp,
                             sourceDetail = detail
                         )
                     )
@@ -1043,16 +1087,19 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playEpisode(detail: MediaDetail, episode: EpisodeItem) {
+    fun playEpisode(detail: MediaDetail, episode: EpisodeItem, resumeFromHistory: Boolean = true) {
         viewModelScope.launch {
             _uiState.update { it.copy(resolvingStream = true, error = null) }
             try {
+                val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
                 val epIdx = detail.episodes.indexOfFirst { it.contentId == episode.contentId }
                 val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
+                val savedEp = if (resumeFromHistory) _uiState.value.profileData.episodeProgress[episode.contentId] else null
+                val startPos = if (savedEp != null && savedEp.progressFraction < 0.92f) savedEp.positionMs else 0L
                 val stream = repo.resolveVod(
                     contentId = episode.contentId,
                     seriesContentId = detail.contentId,
-                    title = "${detail.title} - E${episode.number}",
+                    title = "${detail.title} • T${seasonNum}:E${episode.number}",
                     source = detail.source,
                     episodeNumber = episode.number
                 )
@@ -1072,9 +1119,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         activePlayback = ActivePlayback(
                             stream = stream,
                             sourceItem = sourceItem,
-                            startPositionMs = 0L,
-                            episodeLabel = "E${episode.number}",
+                            startPositionMs = startPos,
+                            episodeLabel = "T${seasonNum}:E${episode.number}",
                             episodeContentId = episode.contentId,
+                            seasonNumber = seasonNum,
+                            episodeNumber = episode.number,
+                            episodeTitle = episode.title,
                             nextEpisode = nextEp,
                             sourceDetail = detail
                         )
@@ -1111,6 +1161,30 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun savePlaybackCheckpoint(positionMs: Long, durationMs: Long) {
+        val current = _uiState.value.activePlayback ?: return
+        val profile = _uiState.value.activeProfile ?: return
+        val sourceItem = current.sourceItem ?: return
+        if (current.stream.isLive || positionMs <= 2_000L) return
+
+        var updated = profileStore.recordWatchProgress(
+            profileId = profile.id,
+            item = sourceItem,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            episodeLabel = current.episodeLabel,
+            episodeContentId = current.episodeContentId,
+            seasonNumber = current.seasonNumber,
+            episodeNumber = current.episodeNumber,
+            episodeTitle = current.episodeTitle
+        )
+        val epId = current.episodeContentId
+        if (epId.isNotBlank() && durationMs > 0L && positionMs.toFloat() / durationMs > 0.85f) {
+            updated = profileStore.markEpisodeWatched(profile.id, epId)
+        }
+        _uiState.update { it.copy(profileData = updated) }
+    }
+
     fun closePlayer(positionMs: Long = 0L, durationMs: Long = 0L) {
         val current = _uiState.value.activePlayback
         val profile = _uiState.value.activeProfile
@@ -1120,11 +1194,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 item = current.sourceItem,
                 positionMs = positionMs,
                 durationMs = durationMs,
-                episodeLabel = current.episodeLabel
+                episodeLabel = current.episodeLabel,
+                episodeContentId = current.episodeContentId,
+                seasonNumber = current.seasonNumber,
+                episodeNumber = current.episodeNumber,
+                episodeTitle = current.episodeTitle
             )
-            // Mark episode watched if played > 70% or > 30s
             val epId = current.episodeContentId
-            if (epId.isNotBlank() && (positionMs > 30_000L || (durationMs > 0L && positionMs.toFloat() / durationMs > 0.7f))) {
+            if (epId.isNotBlank() && durationMs > 0L && positionMs.toFloat() / durationMs > 0.85f) {
                 updated = profileStore.markEpisodeWatched(profile.id, epId)
             }
             _uiState.update { it.copy(profileData = updated, activePlayback = null) }

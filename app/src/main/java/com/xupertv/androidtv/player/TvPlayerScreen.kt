@@ -141,6 +141,7 @@ fun TvPlayerScreen(
     onZapChannel: ((LiveChannel) -> Unit)? = null,
     onSwapLastChannel: (() -> Unit)? = null,
     onMinimizePip: (() -> Unit)? = null,
+    onSaveProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null,
     onBack: (positionMs: Long, durationMs: Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -403,6 +404,12 @@ fun TvPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (!stream.isLive) {
+                        onSaveProgress?.invoke(
+                            exoPlayer.currentPosition.coerceAtLeast(0L),
+                            exoPlayer.duration.coerceAtLeast(0L)
+                        )
+                    }
                     if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
                         wasPlayingBeforeBackground = true
                         exoPlayer.playWhenReady = false
@@ -427,9 +434,17 @@ fun TvPlayerScreen(
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
+        var checkpointTicks = 0
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (!stream.isLive && isPlaying && positionMs > 3_000L) {
+                checkpointTicks++
+                if (checkpointTicks >= 30) { // Every ~15s auto-save checkpoint
+                    checkpointTicks = 0
+                    onSaveProgress?.invoke(positionMs, durationMs)
+                }
+            }
             if (!stream.isLive && durationMs > 30_000L && !nextEpisodeTitle.isNullOrBlank() && !nextEpDismissed) {
                 val remaining = durationMs - positionMs
                 if (remaining in 1..15_000L) {

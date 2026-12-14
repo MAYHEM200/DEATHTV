@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
@@ -131,6 +132,7 @@ import com.xupertv.androidtv.data.model.LiveCategory
 import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
+import com.xupertv.androidtv.data.profile.EpisodeProgress
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.profile.WatchHistoryEntry
@@ -237,12 +239,14 @@ fun XuperTvApp(
                             onZapChannel = { ch -> vm.playLiveChannel(ch) },
                             onSwapLastChannel = if (state.lastLiveChannel != null) { { vm.swapToLastLiveChannel() } } else null,
                             onMinimizePip = if (playback.stream.isLive) { { vm.minimizeLiveToPip() } } else null,
+                            onSaveProgress = { pos, dur -> vm.savePlaybackCheckpoint(pos, dur) },
                             onBack = { pos, dur -> vm.closePlayer(pos, dur) }
                         )
                     }
                     target.startsWith("detail_") && state.activeDetail != null -> {
                         val detail = state.activeDetail!!
                         val resumeMs = vm.getResumePositionMs(detail.contentId)
+                        val historyEntry = vm.getHistoryEntry(detail.contentId)
                         val relatedItems = remember(state.sections, detail.contentId) {
                             state.sections.flatMap { it.items }
                                 .filter { it.contentId != detail.contentId }
@@ -254,6 +258,8 @@ fun XuperTvApp(
                             relatedItems = relatedItems,
                             isFavorite = vm.isFavorite(detail.contentId),
                             resumePositionMs = resumeMs,
+                            historyEntry = historyEntry,
+                            episodeProgress = state.profileData.episodeProgress,
                             selectedSeasonNumber = state.selectedSeasonNumber,
                             watchedEpisodes = state.profileData.watchedEpisodes,
                             isDetailLoading = state.isDetailLoading,
@@ -262,6 +268,7 @@ fun XuperTvApp(
                             onBack = { vm.closeDetail() },
                             onToggleFavorite = { vm.toggleFavorite(detail) },
                             onPlayMovie = { vm.playMovie(detail, resumeFromHistory = true) },
+                            onPlayFromStart = { vm.playMovie(detail, resumeFromHistory = false) },
                             onPlayEpisode = { ep -> vm.playEpisode(detail, ep) },
                             onSelectSeason = { season -> vm.loadSeason(detail, season) },
                             onWatchTrailer = { AndroidTvIntegration.openTrailer(context, detail.title, detail.year) },
@@ -307,6 +314,7 @@ fun XuperTvApp(
                             onAddM3u = { name, url -> vm.addCustomM3u(name, url) },
                             onRemoveM3u = { vm.removeCustomM3u(it) },
                             onRunDiagnostics = { vm.runDiagnostics() },
+                            onRemoveHistory = { vm.removeFromHistory(it) },
                             onClearHistory = { vm.clearCurrentHistory() },
                             onClearCache = { vm.clearCatalogCache() }
                         )
@@ -356,6 +364,7 @@ private fun MainShell(
     onAddM3u: (String, String) -> Unit,
     onRemoveM3u: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
     onClearCache: () -> Unit
 ) {
@@ -543,7 +552,8 @@ private fun MainShell(
                         onSurpriseMe = onSurpriseMe,
                         onRetry = onRetryCatalog,
                         onItemFocused = onItemFocused,
-                        onSelectItem = onOpenDetail
+                        onSelectItem = onOpenDetail,
+                        onRemoveHistory = onRemoveHistory
                     )
                 }
 
@@ -1753,7 +1763,8 @@ private fun CatalogContent(
     onSurpriseMe: () -> Unit,
     onRetry: () -> Unit,
     onItemFocused: (MediaItem) -> Unit,
-    onSelectItem: (MediaItem) -> Unit
+    onSelectItem: (MediaItem) -> Unit,
+    onRemoveHistory: (String) -> Unit = {}
 ) {
     val allItems = remember(sections) { sections.flatMap { it.items }.distinctBy { it.contentId } }
     val top10 = remember(allItems) {
@@ -1864,7 +1875,7 @@ private fun CatalogContent(
                         }
                     }
 
-                    // 1. Continue Watching row
+                    // 1. Netflix/Max-style Wide 16:9 Continue Watching row (shows T1:E4, Min 18:40, remaining time & remove X)
                     if (history.isNotEmpty()) {
                         item(key = "continue_watching") {
                             Column {
@@ -1874,13 +1885,12 @@ private fun CatalogContent(
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                                 ) {
                                     itemsIndexed(history.take(12), key = { _, h -> "hist_${h.item.contentId}" }) { idx, entry ->
-                                        MediaPosterCard(
-                                            item = entry.item,
-                                            progress = entry.progressFraction,
-                                            badgeText = entry.episodeLabel.ifBlank { null },
+                                        ContinueWatchingCard(
+                                            entry = entry,
                                             modifier = if (!showBento && idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
                                             onFocused = { onItemFocused(entry.item) },
-                                            onClick = { onSelectItem(entry.item) }
+                                            onClick = { onSelectItem(entry.item) },
+                                            onRemove = { onRemoveHistory(entry.item.contentId) }
                                         )
                                     }
                                 }
@@ -2880,11 +2890,166 @@ private fun MetaBadge(text: String, accent: Boolean = false, star: Boolean = fal
 }
 
 @Composable
+private fun ContinueWatchingCard(
+    entry: WatchHistoryEntry,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
+        label = "cwScale"
+    )
+    LaunchedEffect(focused) { if (focused) onFocused() }
+
+    val epBadge = when {
+        entry.episodeNumber > 0 -> "T${entry.seasonNumber}:E${entry.episodeNumber}"
+        entry.episodeLabel.isNotBlank() -> entry.episodeLabel
+        else -> "EN CURSO"
+    }
+    val timeSubtitle = buildString {
+        if (entry.positionMs > 5_000L) {
+            append("Min ${formatShortMs(entry.positionMs)}")
+            if (entry.remainingMinutes > 0) append(" • Quedan ${entry.remainingMinutes}m")
+        } else if (entry.episodeNumber > 0) {
+            append("Episodio ${entry.episodeNumber}")
+        } else {
+            append("Continuar viendo")
+        }
+    }
+
+    Column(modifier = modifier.width(268.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .scale(scale)
+                .shadow(if (focused) 18.dp else 6.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(XuperColors.SurfaceCard)
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle,
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .onTvSelectKey(onClick)
+                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+        ) {
+            AsyncImage(
+                model = entry.item.backdropUrl.ifBlank { entry.item.posterUrl },
+                contentDescription = entry.item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (focused) 0.92f else 0.72f)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x33000000), Color(0x55000000), Color(0xF008080C))
+                        )
+                    )
+            )
+            // Top-left Episode / Status Pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(epBadge, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+            }
+            // Top-right quick remove button (Netflix/Max style)
+            val removeInteraction = remember { MutableInteractionSource() }
+            val removeFocused by removeInteraction.collectIsFocusedAsState()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (removeFocused) Color(0xFFDC2626) else Color(0xBB0A0A0F))
+                    .border(
+                        width = if (removeFocused) 2.dp else 1.dp,
+                        color = if (removeFocused) Color.White else Color(0x44FFFFFF),
+                        shape = CircleShape
+                    )
+                    .onTvSelectKey(onRemove)
+                    .clickable(interactionSource = removeInteraction, indication = null, onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Quitar de Seguir viendo", tint = Color.White, modifier = Modifier.size(15.dp))
+            }
+            // Center Play Icon when focused
+            if (focused) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(XuperColors.GoldPrimary.copy(alpha = 0.92f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+            }
+            // Bottom info + thick progress bar
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = entry.item.title,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = timeSubtitle,
+                        color = XuperColors.GoldHighlight,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(Color(0x55FFFFFF))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(entry.progressFraction.coerceIn(0.04f, 1f))
+                            .fillMaxHeight()
+                            .background(XuperColors.GoldPrimary)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DetailScreen(
     detail: MediaDetail,
     relatedItems: List<MediaItem>,
     isFavorite: Boolean,
     resumePositionMs: Long,
+    historyEntry: WatchHistoryEntry? = null,
+    episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
     selectedSeasonNumber: Int = 1,
     watchedEpisodes: Set<String> = emptySet(),
     isDetailLoading: Boolean,
@@ -2893,6 +3058,7 @@ private fun DetailScreen(
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPlayMovie: () -> Unit,
+    onPlayFromStart: () -> Unit = onPlayMovie,
     onPlayEpisode: (EpisodeItem) -> Unit,
     onSelectSeason: (SeasonItem) -> Unit = {},
     onWatchTrailer: () -> Unit = {},
@@ -2922,9 +3088,19 @@ private fun DetailScreen(
         }
     }
 
+    val hasResume = resumePositionMs > 5_000L || (detail.isSeries && historyEntry != null && historyEntry.episodeNumber > 0)
     val playLabel = when {
+        detail.isSeries && historyEntry != null && historyEntry.episodeNumber > 0 -> {
+            if (historyEntry.progressFraction >= 0.92f) {
+                "Siguiente: T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber + 1}"
+            } else if (historyEntry.positionMs > 5_000L) {
+                "Continuar T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber} (${formatShortMs(historyEntry.positionMs)})"
+            } else {
+                "Continuar T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber}"
+            }
+        }
         resumePositionMs > 5_000L -> "Continuar (${formatShortMs(resumePositionMs)})"
-        detail.isSeries -> "Reproducir Episodio 1"
+        detail.isSeries -> "Reproducir T${selectedSeasonNumber}:E1"
         else -> "Reproducir ahora"
     }
 
@@ -3012,15 +3188,62 @@ private fun DetailScreen(
                         )
                         Spacer(Modifier.height(10.dp))
 
-                        // Rich Metadata Pills
+                        // Rich Metadata Pills (Prime/Max style)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (detail.score.isNotBlank()) item { MetaBadge("★ ${detail.score}", star = true) }
                             if (detail.year.isNotBlank()) item { MetaBadge(detail.year) }
+                            if (detail.duration.isNotBlank()) item { MetaBadge(detail.duration) }
                             item { MetaBadge("HD 1080p", accent = true) }
                             item { MetaBadge("LAT / SUB") }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        if (detail.genres.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = detail.genres,
+                                color = XuperColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // In-progress Continuity Status Banner (Netflix / Max style)
+                        if (hasResume && historyEntry != null) {
+                            Spacer(Modifier.height(10.dp))
+                            val statusText = buildString {
+                                append("▶ Dejaste esto en ")
+                                if (detail.isSeries && historyEntry.episodeNumber > 0) {
+                                    append("T${historyEntry.seasonNumber}:E${historyEntry.episodeNumber}")
+                                    if (historyEntry.positionMs > 5_000L) {
+                                        append(" • Min ${formatShortMs(historyEntry.positionMs)}")
+                                    }
+                                } else {
+                                    append("Min ${formatShortMs(historyEntry.positionMs)}")
+                                }
+                                if (historyEntry.remainingMinutes > 0) {
+                                    append(" • Quedan ${historyEntry.remainingMinutes}m")
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .background(Color(0x33F59E0B), RoundedCornerShape(8.dp))
+                                    .border(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = statusText,
+                                    color = XuperColors.GoldHighlight,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
 
                         if (isDetailLoading && detail.description.isBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3040,6 +3263,16 @@ private fun DetailScreen(
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (detail.cast.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Reparto: ${detail.cast}",
+                                    color = XuperColors.TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Spacer(Modifier.height(14.dp))
@@ -3055,6 +3288,16 @@ private fun DetailScreen(
                                         .then(heroKeepTopModifier),
                                     onClick = onPlayMovie
                                 )
+                            }
+                            if (hasResume) {
+                                item {
+                                    TvActionButton(
+                                        label = "Desde el inicio",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onPlayFromStart
+                                    )
+                                }
                             }
                             item {
                                 TvActionButton(
@@ -3144,25 +3387,27 @@ private fun DetailScreen(
                             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)
                         ) {
                             items(detail.episodes, key = { it.contentId }) { ep ->
-                                val isWatched = watchedEpisodes.contains(ep.contentId)
+                                val epProg = episodeProgress[ep.contentId]
+                                val isWatched = watchedEpisodes.contains(ep.contentId) || (epProg != null && epProg.progressFraction >= 0.92f)
+                                val isInProgress = !isWatched && epProg != null && epProg.positionMs > 5_000L
                                 val interactionSource = remember { MutableInteractionSource() }
                                 val focused by interactionSource.collectIsFocusedAsState()
                                 val scale by animateFloatAsState(
-                                    targetValue = if (focused) 1.06f else 1f,
+                                    targetValue = if (focused) 1.05f else 1f,
                                     animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium),
                                     label = "epScale"
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .width(264.dp)
-                                        .height(146.dp)
+                                        .width(280.dp)
+                                        .height(160.dp)
                                         .scale(scale)
                                         .shadow(if (focused) 16.dp else 4.dp, RoundedCornerShape(14.dp))
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(XuperColors.SurfaceCard)
                                         .border(
-                                            width = if (focused) 2.5.dp else 1.dp,
-                                            color = if (focused) XuperColors.FocusWhite else XuperColors.BorderSubtle,
+                                            width = if (focused) 2.5.dp else if (isInProgress) 1.5.dp else 1.dp,
+                                            color = if (focused) XuperColors.FocusWhite else if (isInProgress) XuperColors.GoldPrimary else XuperColors.BorderSubtle,
                                             shape = RoundedCornerShape(14.dp)
                                         )
                                         .onTvSelectKey { onPlayEpisode(ep) }
@@ -3179,20 +3424,36 @@ private fun DetailScreen(
                                             .fillMaxSize()
                                             .background(
                                                 Brush.verticalGradient(
-                                                    listOf(Color(0x22000000), Color(0x66000000), Color(0xEE08080B))
+                                                    listOf(Color(0x22000000), Color(0x66000000), Color(0xF208080B))
                                                 )
                                             )
                                     )
-                                    // Episode number pill
-                                    Box(
+                                    // Top-left Episode number + optional duration pill
+                                    Row(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
-                                            .padding(10.dp)
-                                            .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("EP ${ep.number}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                        Box(
+                                            modifier = Modifier
+                                                .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text("EP ${ep.number}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                        }
+                                        if (ep.duration.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(Color(0xBB0A0A0F), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(ep.duration, color = XuperColors.TextWarm, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
+                                    // Top-right Watched or In-Progress status badge
                                     if (isWatched) {
                                         Box(
                                             modifier = Modifier
@@ -3202,6 +3463,21 @@ private fun DetailScreen(
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
                                             Text("✓ VISTO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                                        }
+                                    } else if (isInProgress && epProg != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(10.dp)
+                                                .background(Color(0xE6D97706), RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = "▶ ${formatShortMs(epProg.positionMs)}",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
                                         }
                                     }
                                     // Center Play Icon on focus
@@ -3221,16 +3497,50 @@ private fun DetailScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .fillMaxWidth()
-                                            .padding(12.dp)
                                     ) {
-                                        Text(
-                                            text = ep.title,
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                            Text(
+                                                text = ep.title,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (ep.description.isNotBlank()) {
+                                                Text(
+                                                    text = ep.description,
+                                                    color = XuperColors.TextSecondary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            } else if (isInProgress && epProg != null && epProg.remainingMinutes > 0) {
+                                                Text(
+                                                    text = "Quedan ${epProg.remainingMinutes} min",
+                                                    color = XuperColors.GoldHighlight,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        // Per-episode progress bar (Netflix/Max style)
+                                        if (isInProgress || isWatched) {
+                                            val frac = if (isWatched) 1f else (epProg?.progressFraction ?: 0f).coerceIn(0.05f, 1f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(4.dp)
+                                                    .background(Color(0x44FFFFFF))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(frac)
+                                                        .fillMaxHeight()
+                                                        .background(if (isWatched) Color(0xFF10B981) else XuperColors.GoldPrimary)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

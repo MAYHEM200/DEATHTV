@@ -23,15 +23,31 @@ data class CustomM3uSource(
     val url: String
 )
 
+data class EpisodeProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
+) {
+    val progressFraction: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val remainingMinutes: Int
+        get() = if (durationMs > positionMs) (((durationMs - positionMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1) else 0
+}
+
 data class WatchHistoryEntry(
     val item: MediaItem,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val episodeLabel: String = "",
+    val episodeContentId: String = "",
+    val seasonNumber: Int = 1,
+    val episodeNumber: Int = 0,
+    val episodeTitle: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val remainingMinutes: Int
+        get() = if (durationMs > positionMs) (((durationMs - positionMs) + 59_999L) / 60_000L).toInt().coerceAtLeast(1) else 0
 }
 
 data class ProfileData(
@@ -43,6 +59,7 @@ data class ProfileData(
     val uiSoundsEnabled: Boolean = true,
     val themePresetId: String = "CRIMSON",
     val watchedEpisodes: Set<String> = emptySet(),
+    val episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
     val subtitleSize: String = "MEDIUM",
     val subtitleColor: String = "WHITE",
     val preferredAudioLang: String = "es"
@@ -222,6 +239,10 @@ class ProfileStore(context: Context) {
                         positionMs = ho.optLong("positionMs", 0L),
                         durationMs = ho.optLong("durationMs", 0L),
                         episodeLabel = ho.optString("episodeLabel", ""),
+                        episodeContentId = ho.optString("episodeContentId", ""),
+                        seasonNumber = ho.optInt("seasonNumber", 1),
+                        episodeNumber = ho.optInt("episodeNumber", 0),
+                        episodeTitle = ho.optString("episodeTitle", ""),
                         updatedAt = ho.optLong("updatedAt", 0L)
                     )
                 )
@@ -292,6 +313,20 @@ class ProfileStore(context: Context) {
             }
         }
 
+        val epProgMap = HashMap<String, EpisodeProgress>()
+        val epObj = pObj.optJSONObject("episodeProgress")
+        if (epObj != null) {
+            val keys = epObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = epObj.optJSONObject(k) ?: continue
+                epProgMap[k] = EpisodeProgress(
+                    positionMs = v.optLong("pos", 0L),
+                    durationMs = v.optLong("dur", 0L)
+                )
+            }
+        }
+
         return ProfileData(
             history = history.sortedByDescending { it.updatedAt },
             favorites = favorites,
@@ -301,6 +336,7 @@ class ProfileStore(context: Context) {
             uiSoundsEnabled = pObj.optBoolean("uiSoundsEnabled", true),
             themePresetId = pObj.optString("themePresetId", "CRIMSON"),
             watchedEpisodes = watched,
+            episodeProgress = epProgMap,
             subtitleSize = pObj.optString("subtitleSize", "MEDIUM"),
             subtitleColor = pObj.optString("subtitleColor", "WHITE"),
             preferredAudioLang = pObj.optString("preferredAudioLang", "es")
@@ -320,6 +356,10 @@ class ProfileStore(context: Context) {
                     put("positionMs", h.positionMs)
                     put("durationMs", h.durationMs)
                     put("episodeLabel", h.episodeLabel)
+                    put("episodeContentId", h.episodeContentId)
+                    put("seasonNumber", h.seasonNumber)
+                    put("episodeNumber", h.episodeNumber)
+                    put("episodeTitle", h.episodeTitle)
                     put("updatedAt", h.updatedAt)
                 }
             )
@@ -365,6 +405,11 @@ class ProfileStore(context: Context) {
         val wArr = JSONArray()
         data.watchedEpisodes.take(500).forEach { wArr.put(it) }
         pObj.put("watchedEpisodes", wArr)
+        val epProgJson = JSONObject()
+        data.episodeProgress.entries.take(300).forEach { (k, v) ->
+            epProgJson.put(k, JSONObject().put("pos", v.positionMs).put("dur", v.durationMs))
+        }
+        pObj.put("episodeProgress", epProgJson)
         pObj.put("subtitleSize", data.subtitleSize)
         pObj.put("subtitleColor", data.subtitleColor)
         pObj.put("preferredAudioLang", data.preferredAudioLang)
@@ -379,18 +424,44 @@ class ProfileStore(context: Context) {
         item: MediaItem,
         positionMs: Long,
         durationMs: Long,
-        episodeLabel: String = ""
+        episodeLabel: String = "",
+        episodeContentId: String = "",
+        seasonNumber: Int = 1,
+        episodeNumber: Int = 0,
+        episodeTitle: String = ""
     ): ProfileData {
         val current = getProfileData(profileId)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
         val entry = WatchHistoryEntry(
             item = item,
-            positionMs = positionMs.coerceAtLeast(0L),
-            durationMs = durationMs.coerceAtLeast(0L),
+            positionMs = safePos,
+            durationMs = safeDur,
             episodeLabel = episodeLabel,
+            episodeContentId = episodeContentId,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeTitle,
             updatedAt = System.currentTimeMillis()
         )
         val updatedHistory = listOf(entry) + current.history.filter { it.item.contentId != item.contentId }
-        val next = current.copy(history = updatedHistory.take(30))
+        val updatedEpProgress = if (episodeContentId.isNotBlank()) {
+            current.episodeProgress + (episodeContentId to EpisodeProgress(safePos, safeDur))
+        } else {
+            current.episodeProgress
+        }
+        val next = current.copy(
+            history = updatedHistory.take(30),
+            episodeProgress = updatedEpProgress
+        )
+        saveProfileData(profileId, next)
+        return next
+    }
+
+    @Synchronized
+    fun removeFromHistory(profileId: String, contentId: String): ProfileData {
+        val current = getProfileData(profileId)
+        val next = current.copy(history = current.history.filterNot { it.item.contentId == contentId })
         saveProfileData(profileId, next)
         return next
     }
