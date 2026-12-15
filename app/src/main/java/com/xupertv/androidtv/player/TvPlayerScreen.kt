@@ -452,6 +452,13 @@ fun TvPlayerScreen(
         loadCandidate(0)
 
         onDispose {
+            if (!stream.isLive) {
+                val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val finalDur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
+                if (finalPos > 2_000L) {
+                    onSaveProgress?.invoke(finalPos, finalDur)
+                }
+            }
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }

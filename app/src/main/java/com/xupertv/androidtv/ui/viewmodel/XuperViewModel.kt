@@ -1047,8 +1047,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun getHistoryEntry(contentId: String): WatchHistoryEntry? {
-        return _uiState.value.profileData.history.firstOrNull { it.item.contentId == contentId }
+    fun getHistoryEntry(contentId: String, title: String = ""): WatchHistoryEntry? {
+        val list = _uiState.value.profileData.history
+        list.firstOrNull { it.item.contentId == contentId }?.let { return it }
+        if (title.isNotBlank()) {
+            val norm = title.trim().lowercase().replace(Regex("\\s+t\\d+$"), "")
+            return list.firstOrNull {
+                it.item.title.trim().lowercase().replace(Regex("\\s+t\\d+$"), "") == norm
+            }
+        }
+        return null
     }
 
     fun removeFromHistory(contentId: String) {
@@ -1126,9 +1134,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     year = detail.year,
                     source = detail.source
                 )
+                val activeProfileId = _uiState.value.activeProfile?.id
+                val initialUpdatedData = if (activeProfileId != null) {
+                    profileStore.recordWatchProgress(
+                        profileId = activeProfileId,
+                        item = sourceItem,
+                        positionMs = resumeMs,
+                        durationMs = hist?.durationMs ?: 0L,
+                        episodeLabel = targetEp?.let { e -> "T${seasonNum}:E${e.number}" }.orEmpty(),
+                        episodeContentId = targetEp?.contentId.orEmpty(),
+                        seasonNumber = seasonNum,
+                        episodeNumber = targetEp?.number ?: 0,
+                        episodeTitle = targetEp?.title.orEmpty()
+                    )
+                } else _uiState.value.profileData
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
+                        profileData = initialUpdatedData,
                         activePlayback = ActivePlayback(
                             stream = stream,
                             sourceItem = sourceItem,
@@ -1178,9 +1201,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     year = detail.year,
                     source = detail.source
                 )
+                val activeProfileId = _uiState.value.activeProfile?.id
+                val initialUpdatedData = if (activeProfileId != null) {
+                    profileStore.recordWatchProgress(
+                        profileId = activeProfileId,
+                        item = sourceItem,
+                        positionMs = startPos,
+                        durationMs = savedEp?.durationMs ?: 0L,
+                        episodeLabel = "T${seasonNum}:E${episode.number}",
+                        episodeContentId = episode.contentId,
+                        seasonNumber = seasonNum,
+                        episodeNumber = episode.number,
+                        episodeTitle = episode.title
+                    )
+                } else _uiState.value.profileData
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
+                        profileData = initialUpdatedData,
                         activePlayback = ActivePlayback(
                             stream = stream,
                             sourceItem = sourceItem,
@@ -1593,9 +1631,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     year = detail.year,
                     source = detail.source
                 )
+                val activeProfileId = _uiState.value.activeProfile?.id
+                val initialUpdatedData = if (activeProfileId != null) {
+                    profileStore.recordWatchProgress(
+                        profileId = activeProfileId,
+                        item = sourceItem,
+                        positionMs = 0L,
+                        durationMs = 0L,
+                        episodeLabel = targetEp?.let { e -> "T${seasonNum}:E${e.number}" }.orEmpty(),
+                        episodeContentId = targetEp?.contentId.orEmpty(),
+                        seasonNumber = seasonNum,
+                        episodeNumber = targetEp?.number ?: 0,
+                        episodeTitle = targetEp?.title.orEmpty()
+                    )
+                } else _uiState.value.profileData
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
+                        profileData = initialUpdatedData,
                         activePlayback = ActivePlayback(
                             stream = stream,
                             sourceItem = sourceItem,

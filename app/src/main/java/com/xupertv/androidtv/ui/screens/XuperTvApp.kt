@@ -265,7 +265,7 @@ fun XuperTvApp(
                     target.startsWith("detail_") && state.activeDetail != null -> {
                         val detail = state.activeDetail!!
                         val resumeMs = vm.getResumePositionMs(detail.contentId)
-                        val historyEntry = vm.getHistoryEntry(detail.contentId)
+                        val historyEntry = vm.getHistoryEntry(detail.contentId, detail.title)
                         val relatedItems = remember(state.sections, detail.contentId) {
                             state.sections.flatMap { it.items }
                                 .filter { it.contentId != detail.contentId }
@@ -540,7 +540,8 @@ private fun MainShell(
                         onOpenItem = onOpenDetail,
                         onPlayChannel = onPlayLiveChannel,
                         onPlayOfflineDownload = onPlayOfflineDownload,
-                        onDeleteOfflineDownload = onDeleteOfflineDownload
+                        onDeleteOfflineDownload = onDeleteOfflineDownload,
+                        onRemoveHistory = onRemoveHistory
                     )
 
                     NavTab.SEARCH -> SearchContent(
@@ -2227,7 +2228,8 @@ private fun MyListContent(
     onOpenItem: (MediaItem) -> Unit,
     onPlayChannel: (LiveChannel) -> Unit,
     onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
-    onDeleteOfflineDownload: (String) -> Unit = {}
+    onDeleteOfflineDownload: (String) -> Unit = {},
+    onRemoveHistory: (String) -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text("Mi Lista • $profileName", color = XuperColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -2343,12 +2345,11 @@ private fun MyListContent(
                             Spacer(Modifier.height(10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 itemsIndexed(profileData.history, key = { _, h -> "h_${h.item.contentId}" }) { idx, h ->
-                                    MediaPosterCard(
-                                        item = h.item,
-                                        progress = h.progressFraction,
-                                        badgeText = h.episodeLabel.ifBlank { null },
-                                        modifier = if (idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
-                                        onClick = { onOpenItem(h.item) }
+                                    ContinueWatchingCard(
+                                        entry = h,
+                                        modifier = if (downloads.isEmpty() && idx == 0) Modifier.focusRequester(firstFocusRequester) else Modifier,
+                                        onClick = { onOpenItem(h.item) },
+                                        onRemove = { onRemoveHistory(h.item.contentId) }
                                     )
                                 }
                             }
