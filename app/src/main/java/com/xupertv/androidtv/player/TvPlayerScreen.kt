@@ -223,6 +223,11 @@ fun TvPlayerScreen(
     var nextEpDismissed by remember(stream) { mutableStateOf(false) }
     var overlayInteractionTick by remember { mutableIntStateOf(0) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var seekFeedbackAtMs by remember { mutableLongStateOf(0L) }
+    val showSeekBadge: (String) -> Unit = { label ->
+        seekFeedbackText = label
+        seekFeedbackAtMs = System.currentTimeMillis()
+    }
     var controlsLocked by remember { mutableStateOf(false) }
     val sleepOptions = remember { listOf(0, 15, 30, 60, 90) }
     var sleepOptionIndex by remember { mutableIntStateOf(0) }
@@ -513,6 +518,9 @@ fun TvPlayerScreen(
                     showNextEpPrompt = true
                 }
             }
+            if (seekFeedbackText != null && System.currentTimeMillis() - seekFeedbackAtMs >= 1_000L) {
+                seekFeedbackText = null
+            }
             delay(500L)
         }
     }
@@ -599,10 +607,12 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(seekFeedbackText) {
+    LaunchedEffect(seekFeedbackAtMs) {
         if (seekFeedbackText != null) {
-            delay(1100L)
-            seekFeedbackText = null
+            delay(950L)
+            if (System.currentTimeMillis() - seekFeedbackAtMs >= 900L) {
+                seekFeedbackText = null
+            }
         }
     }
 
@@ -682,14 +692,14 @@ fun TvPlayerScreen(
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                             if (!stream.isLive) {
                                 exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
-                                seekFeedbackText = "+10s"
+                                showSeekBadge("+10s")
                             }
                             true
                         }
                         KeyEvent.KEYCODE_MEDIA_REWIND -> {
                             if (!stream.isLive) {
                                 exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                seekFeedbackText = "-10s"
+                                showSeekBadge("-10s")
                             }
                             true
                         }
@@ -723,7 +733,7 @@ fun TvPlayerScreen(
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (!stream.isLive) {
                             exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
-                            seekFeedbackText = "+10s"
+                            showSeekBadge("+10s")
                         } else if (liveChannels.isNotEmpty()) {
                             showChannelDrawer = true
                         }
@@ -733,7 +743,7 @@ fun TvPlayerScreen(
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (!stream.isLive) {
                             exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                            seekFeedbackText = "-10s"
+                            showSeekBadge("-10s")
                         }
                         true
                     }
@@ -778,7 +788,7 @@ fun TvPlayerScreen(
                                 val target = (exoPlayer.currentPosition + delta)
                                     .coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
                                 exoPlayer.seekTo(target)
-                                seekFeedbackText = if (delta < 0) "-10s" else "+10s"
+                                showSeekBadge(if (delta < 0) "-10s" else "+10s")
                                 overlayInteractionTick++
                             }
                         }
