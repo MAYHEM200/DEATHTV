@@ -1,10 +1,77 @@
 package com.xupertv.androidtv.ui.theme
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+
+@Immutable
+data class DeviceUiMode(
+    val isTv: Boolean,
+    val isLandscape: Boolean,
+    val isCompactWidth: Boolean,
+    val isPhone: Boolean,
+    val isCompactPhone: Boolean
+)
+
+fun computeDeviceUiMode(
+    isTvDevice: Boolean,
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+    smallestScreenWidthDp: Int
+): DeviceUiMode {
+    val isPhone = !isTvDevice
+    val isLandscape = screenWidthDp > screenHeightDp
+    val isCompactWidth = screenWidthDp < 600
+    val isCompactPhone = isPhone && !isLandscape && (screenWidthDp < 600 || smallestScreenWidthDp < 600)
+    return DeviceUiMode(
+        isTv = isTvDevice,
+        isLandscape = isLandscape,
+        isCompactWidth = isCompactWidth,
+        isPhone = isPhone,
+        isCompactPhone = isCompactPhone
+    )
+}
+
+fun isTelevisionDevice(context: Context): Boolean {
+    val pm = context.packageManager
+    val uiModeType = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+    return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+        pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION) ||
+        uiModeType == Configuration.UI_MODE_TYPE_TELEVISION
+}
+
+val LocalDeviceUiMode = staticCompositionLocalOf {
+    computeDeviceUiMode(
+        isTvDevice = false,
+        screenWidthDp = 360,
+        screenHeightDp = 800,
+        smallestScreenWidthDp = 360
+    )
+}
+
+@Composable
+fun rememberDeviceUiMode(
+    isTvDevice: Boolean = isTelevisionDevice(LocalContext.current)
+): DeviceUiMode {
+    val config = LocalConfiguration.current
+    return computeDeviceUiMode(
+        isTvDevice = isTvDevice,
+        screenWidthDp = config.screenWidthDp,
+        screenHeightDp = config.screenHeightDp,
+        smallestScreenWidthDp = config.smallestScreenWidthDp
+    )
+}
 
 enum class AppThemePreset(
     val id: String,
@@ -114,6 +181,22 @@ val XuperDarkColorScheme = darkColorScheme(
     secondary = AppThemePreset.CRIMSON.warm,
     onSecondary = Color.White,
     tertiary = AppThemePreset.CRIMSON.highlight,
+    background = XuperColors.BgCanvas,
+    onBackground = XuperColors.TextPrimary,
+    surface = XuperColors.SurfaceCard,
+    onSurface = XuperColors.TextPrimary,
+    surfaceVariant = XuperColors.SurfaceElevated,
+    onSurfaceVariant = XuperColors.TextSecondary,
+    outline = XuperColors.BorderSubtle
+)
+
+@Composable
+fun xuperDarkColorScheme(): ColorScheme = darkColorScheme(
+    primary = XuperColors.GoldPrimary,
+    onPrimary = Color.White,
+    secondary = XuperColors.GoldWarm,
+    onSecondary = Color.White,
+    tertiary = XuperColors.GoldHighlight,
     background = XuperColors.BgCanvas,
     onBackground = XuperColors.TextPrimary,
     surface = XuperColors.SurfaceCard,

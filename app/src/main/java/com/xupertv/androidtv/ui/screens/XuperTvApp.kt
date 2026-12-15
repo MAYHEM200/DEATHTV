@@ -33,16 +33,20 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,10 +59,12 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Animation
@@ -112,8 +118,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -148,6 +155,7 @@ import com.xupertv.androidtv.data.live.EpgAndLiveHelper
 import com.xupertv.androidtv.data.model.SeasonItem
 import com.xupertv.androidtv.tv.AndroidTvIntegration
 import com.xupertv.androidtv.ui.theme.AppThemePreset
+import com.xupertv.androidtv.ui.theme.LocalDeviceUiMode
 import com.xupertv.androidtv.ui.theme.XuperColors
 import com.xupertv.androidtv.ui.viewmodel.CatalogSort
 import com.xupertv.androidtv.ui.viewmodel.NavTab
@@ -204,6 +212,8 @@ fun XuperTvApp(
         } else if (state.activeProfile == null) {
             ProfilePickerScreen(
                 profiles = state.profiles,
+                errorMessage = state.error,
+                onClearError = { vm.clearError() },
                 onSelectProfile = { vm.selectProfile(it) },
                 onCreateProfile = { name, color, isKids, pin, style -> vm.createProfile(name, color, isKids, pin, style) },
                 onEditProfile = { id, name, color, isKids, pin, style -> vm.editProfile(id, name, color, isKids, pin, style) },
@@ -211,7 +221,7 @@ fun XuperTvApp(
             )
         } else {
             val screenKey = when {
-                state.activePlayback != null -> "player_${state.activePlayback?.stream?.url}"
+                state.activePlayback != null -> "player"
                 state.activeDetail != null -> "detail_${state.activeDetail?.contentId}"
                 else -> "main_${state.activeProfile?.id}"
             }
@@ -224,7 +234,7 @@ fun XuperTvApp(
                 label = "screenTransition"
             ) { target ->
                 when {
-                    target.startsWith("player_") && state.activePlayback != null -> {
+                    target == "player" && state.activePlayback != null -> {
                         val playback = state.activePlayback!!
                         TvPlayerScreen(
                             stream = playback.stream,
@@ -352,7 +362,12 @@ fun XuperTvApp(
                             onSyncCloudNow = { vm.syncCloudNow(silent = false) },
                             onToggleLanSync = { vm.toggleLanSyncServer() },
                             onSyncLanPeer = { vm.syncWithLanPeer(it) },
-                            onJoinJam = { vm.joinJamRoom(it) }
+                            onJoinJam = { vm.joinJamRoom(it) },
+                            onSelectProfile = { vm.selectProfile(it) },
+                            onCreateProfile = { name, color, isKids, pin, style -> vm.createProfile(name, color, isKids, pin, style) },
+                            onEditProfile = { id, name, color, isKids, pin, style -> vm.editProfile(id, name, color, isKids, pin, style) },
+                            onDeleteProfile = { id -> vm.deleteProfile(id) },
+                            onClearError = { vm.clearError() }
                         )
                     }
                 }
@@ -411,12 +426,35 @@ private fun MainShell(
     onSyncCloudNow: () -> Unit,
     onToggleLanSync: () -> Unit,
     onSyncLanPeer: (String) -> Unit,
-    onJoinJam: (String) -> Unit
+    onJoinJam: (String) -> Unit,
+    onSelectProfile: (UserProfile) -> Unit,
+    onCreateProfile: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
+    onEditProfile: (profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onClearError: () -> Unit
 ) {
+    val deviceUi = LocalDeviceUiMode.current
     val contentFocusRequester = remember { FocusRequester() }
-    var railExpanded by remember { mutableStateOf(true) }
+    var railExpanded by remember { mutableStateOf(false) }
     var lastActivityMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var showScreensaver by remember { mutableStateOf(false) }
+    val homeTab = if (state.activeProfile?.isKids == true) NavTab.KIDS else NavTab.MOVIES
+
+    BackHandler(enabled = railExpanded || state.selectedTab != homeTab) {
+        if (railExpanded) {
+            railExpanded = false
+        } else {
+            onSelectTab(homeTab)
+        }
+    }
+
+    LaunchedEffect(deviceUi.isTv, state.activeProfile?.id) {
+        if (deviceUi.isTv) {
+            try {
+                contentFocusRequester.requestFocus()
+            } catch (_: Exception) {}
+        }
+    }
 
     LaunchedEffect(lastActivityMs, state.activePlayback) {
         if (state.activePlayback == null) {
@@ -452,7 +490,7 @@ private fun MainShell(
         )
     }
     val targetGlow = remember(state.focusedMediaItem?.contentId) {
-        val hash = abs((state.focusedMediaItem?.contentId ?: "death").hashCode())
+        val hash = abs((state.focusedMediaItem?.contentId ?: "xuper_default").hashCode())
         ambientPalette[hash % ambientPalette.size]
     }
     val animatedGlow by animateColorAsState(
@@ -461,12 +499,331 @@ private fun MainShell(
         label = "ambientGlow"
     )
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val isPhone = deviceUi.isPhone
+    val topBarHeight = if (deviceUi.isLandscape) 48.dp else 58.dp
+    val bottomBarHeight = if (deviceUi.isLandscape) 54.dp else 62.dp
+
+    val shellContent: @Composable BoxScope.() -> Unit = {
+        when (state.selectedTab) {
+            NavTab.LIVE -> LiveTvContent(
+                categories = state.liveCategories,
+                selectedCategoryId = state.selectedLiveCategoryId,
+                channels = state.liveChannels,
+                favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
+                deadChannelCodes = state.deadChannelCodes,
+                hideDeadChannels = state.hideDeadChannels,
+                isCheckingSignals = state.isCheckingSignals,
+                filterQuery = state.liveFilterQuery,
+                isLoading = state.isLoading,
+                error = state.error,
+                firstFocusRequester = contentFocusRequester,
+                onSelectCategory = onSelectLiveCategory,
+                onFilterChange = onLiveFilterChange,
+                onSelectChannel = onPlayLiveChannel,
+                onToggleFavoriteChannel = onToggleFavoriteChannel,
+                onCheckSignals = onCheckLiveSignals,
+                onToggleHideDead = onToggleHideDeadChannels,
+                onAddReminder = onAddChannelReminder
+            )
+
+            NavTab.JAM -> JamLobbyContent(
+                profileName = state.activeProfile?.name ?: "Perfil",
+                isJoining = state.isJoiningJam,
+                error = state.jamError,
+                firstFocusRequester = contentFocusRequester,
+                onJoinJam = onJoinJam
+            )
+
+            NavTab.MY_LIST -> MyListContent(
+                profileName = state.activeProfile?.name ?: "Perfil",
+                profileData = state.profileData,
+                downloads = state.downloads,
+                firstFocusRequester = contentFocusRequester,
+                onOpenItem = onOpenDetail,
+                onPlayChannel = onPlayLiveChannel,
+                onToggleFavoriteChannel = onToggleFavoriteChannel,
+                onPlayOfflineDownload = onPlayOfflineDownload,
+                onDeleteOfflineDownload = onDeleteOfflineDownload,
+                onRemoveHistory = onRemoveHistory
+            )
+
+            NavTab.SEARCH -> SearchContent(
+                query = state.searchQuery,
+                recentSearches = state.profileData.recentSearches,
+                results = state.searchResults,
+                liveResults = state.searchLiveResults,
+                searchFilter = state.searchFilter,
+                favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
+                isLoading = state.isLoading,
+                error = state.error,
+                firstFocusRequester = contentFocusRequester,
+                onQueryChange = onQueryChange,
+                onSetFilter = onSetSearchFilter,
+                onSearch = { onSearch(null) },
+                onPickRecent = { onSearch(it) },
+                onSelectItem = onOpenDetail,
+                onSelectLiveChannel = onPlayLiveChannel,
+                onToggleFavoriteChannel = onToggleFavoriteChannel
+            )
+
+            NavTab.SETTINGS -> SettingsScreen(
+                activeProfile = state.activeProfile,
+                profileData = state.profileData,
+                diagnostics = state.diagnostics,
+                isRunningDiagnostics = state.isRunningDiagnostics,
+                statusMessage = state.settingsStatus,
+                otaDownloadUrl = state.otaDownloadUrl,
+                isCheckingOta = state.isCheckingOta,
+                cloudSyncConfig = state.cloudSyncConfig,
+                isSyncingCloud = state.isSyncingCloud,
+                lanSyncAddress = state.lanSyncAddress,
+                firstFocusRequester = contentFocusRequester,
+                onSelectTheme = onSelectTheme,
+                onToggleUiSounds = onToggleUiSounds,
+                onToggleHeroAutoPreview = onToggleHeroAutoPreview,
+                onUpdateSubtitlePrefs = onUpdateSubtitlePrefs,
+                onSaveCloudSync = onSaveCloudSync,
+                onSyncCloudNow = onSyncCloudNow,
+                onToggleLanSync = onToggleLanSync,
+                onSyncLanPeer = onSyncLanPeer,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+                onCheckUpdates = onCheckUpdates,
+                onInstallUpdate = onInstallUpdate,
+                onSavePin = onSavePin,
+                onAddM3u = onAddM3u,
+                onRemoveM3u = onRemoveM3u,
+                onRunDiagnostics = onRunDiagnostics,
+                onClearHistory = onClearHistory,
+                onClearCache = onClearCache,
+                profiles = state.profiles,
+                profileError = state.error,
+                onClearProfileError = onClearError,
+                onSelectProfile = onSelectProfile,
+                onCreateProfile = onCreateProfile,
+                onEditProfile = onEditProfile,
+                onDeleteProfile = onDeleteProfile,
+                onOpenProfilePicker = onSwitchProfile
+            )
+
+            else -> CatalogContent(
+                title = state.selectedTab.label,
+                sections = state.sections,
+                history = state.profileData.history,
+                ratings = state.profileData.ratings,
+                heroPreviewStream = state.heroPreviewStream,
+                heroPreviewContentId = state.heroPreviewContentId,
+                focusedItem = state.focusedMediaItem,
+                catalogSort = state.catalogSort,
+                yearFilter = state.yearFilter,
+                availableGenres = state.availableGenres,
+                selectedGenreId = state.selectedGenreId,
+                genreCounts = state.genreCounts,
+                selectedMood = state.selectedMood,
+                isLoading = state.isLoading,
+                error = state.error,
+                firstFocusRequester = contentFocusRequester,
+                onSetSort = onSetSort,
+                onSetYearFilter = onSetYearFilter,
+                onSetGenreFilter = onSetGenreFilter,
+                onSetMoodFilter = onSetMoodFilter,
+                onResetFilters = onResetCatalogFilters,
+                onSurpriseMe = onSurpriseMe,
+                onRetry = onRetryCatalog,
+                onItemFocused = onItemFocused,
+                onRequestHeroPreview = onRequestHeroPreview,
+                onSelectItem = onOpenDetail,
+                onRemoveHistory = onRemoveHistory
+            )
+        }
+
+        // Sleek floating OTA Update Toast (never blocks full screen; auto-hides after 18s if idle)
+        if (!state.otaDownloadUrl.isNullOrBlank() && !state.otaBannerDismissed && state.triggeredReminder == null) {
+            LaunchedEffect(state.otaLatestVersion, state.otaDownloadProgress) {
+                if (state.otaDownloadProgress == null) {
+                    delay(18_000L)
+                    onDismissOtaBanner()
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xF512121A),
+                border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .align(if (deviceUi.isCompactPhone) Alignment.BottomCenter else Alignment.BottomEnd)
+                    .padding(
+                        start = if (deviceUi.isCompactPhone) 14.dp else 0.dp,
+                        end = if (deviceUi.isCompactPhone) 14.dp else 24.dp,
+                        bottom = if (deviceUi.isCompactPhone) 74.dp else 24.dp
+                    )
+                    .then(if (deviceUi.isCompactPhone) Modifier.fillMaxWidth() else Modifier.width(420.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "🚀 Actualización DEATH TV v${state.otaLatestVersion.orEmpty()}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val pct = state.otaDownloadProgress
+                            if (pct != null) {
+                                Text("Descargando paquete APK: $pct%", color = XuperColors.GoldHighlight, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            } else if (state.otaReleaseNotes.isNotBlank()) {
+                                Text(state.otaReleaseNotes, color = XuperColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF232330))
+                                .clickable { onDismissOtaBanner() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    val pct = state.otaDownloadProgress
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = { (pct / 100f).coerceIn(0.02f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                            color = Color(0xFF10B981),
+                            trackColor = Color(0x33FFFFFF)
+                        )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvFocusButton(
+                                onClick = { if (!state.isCheckingOta) onInstallUpdate() },
+                                containerColor = Color(0xFF059669),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text("Actualizar ahora", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TvFocusButton(
+                                onClick = onDismissOtaBanner,
+                                containerColor = XuperColors.SurfaceElevated,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Más tarde", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Triggered Live Channel Reminder Banner
+        val rem = state.triggeredReminder
+        if (rem != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xEE14141C),
+                border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+            ) {
+                val remActions: @Composable () -> Unit = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TvFocusButton(
+                            onClick = { onPlayLiveChannel(rem.channel) },
+                            containerColor = XuperColors.GoldPrimary,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) { Text("Ir al canal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        TvFocusButton(
+                            onClick = onDismissReminder,
+                            containerColor = XuperColors.SurfaceElevated,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("Cerrar", color = Color.White, fontSize = 12.sp) }
+                    }
+                }
+                if (deviceUi.isCompactPhone) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("🔔 ¡Empieza en ${rem.channel.name}!", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        remActions()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "🔔 ¡Empieza en ${rem.channel.name}!",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        remActions()
+                    }
+                }
+            }
+        }
+
+        // Floating Live TV PiP Player at Bottom-Right
+        val pip = state.pipPlayback
+        if (pip != null) {
+            FloatingPipLivePlayer(
+                stream = pip.stream,
+                onExpand = onExpandPip,
+                onClose = onClosePip,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 12.dp, end = 8.dp)
+            )
+        }
+
+        if (state.resolvingStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .background(XuperColors.SurfaceCard, RoundedCornerShape(16.dp))
+                        .border(1.dp, XuperColors.GoldPrimary, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 32.dp, vertical = 24.dp)
+                ) {
+                    CircularProgressIndicator(color = XuperColors.GoldPrimary)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Preparando señal HD...", color = XuperColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(XuperColors.BgCanvas)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastActivityMs = System.currentTimeMillis()
+                    }
+                }
+            }
             .onPreviewKeyEvent {
                 lastActivityMs = System.currentTimeMillis()
                 if (showScreensaver) {
@@ -477,291 +834,32 @@ private fun MainShell(
                 }
             }
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (isCompact) {
-                            Modifier.statusBarsPadding().navigationBarsPadding().padding(top = 54.dp, bottom = 62.dp)
-                        } else {
-                            Modifier.padding(start = 88.dp)
-                        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(animatedGlow, XuperColors.BgCanvas, XuperColors.BgBlack)
                     )
-                    .focusGroup()
-                    .onFocusChanged { if (it.hasFocus) railExpanded = false }
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(animatedGlow, XuperColors.BgCanvas, XuperColors.BgBlack)
-                        )
-                    )
-                    .padding(
-                        top = if (isCompact) 8.dp else 64.dp,
-                        start = if (isCompact) 14.dp else 18.dp,
-                        end = if (isCompact) 14.dp else 24.dp,
-                        bottom = if (isCompact) 8.dp else 12.dp
-                    )
-            ) {
-                when (state.selectedTab) {
-                    NavTab.LIVE -> LiveTvContent(
-                        categories = state.liveCategories,
-                        selectedCategoryId = state.selectedLiveCategoryId,
-                        channels = state.liveChannels,
-                        favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
-                        deadChannelCodes = state.deadChannelCodes,
-                        hideDeadChannels = state.hideDeadChannels,
-                        isCheckingSignals = state.isCheckingSignals,
-                        filterQuery = state.liveFilterQuery,
-                        isLoading = state.isLoading,
-                        error = state.error,
-                        firstFocusRequester = contentFocusRequester,
-                        onSelectCategory = onSelectLiveCategory,
-                        onFilterChange = onLiveFilterChange,
-                        onSelectChannel = onPlayLiveChannel,
-                        onToggleFavoriteChannel = onToggleFavoriteChannel,
-                        onCheckSignals = onCheckLiveSignals,
-                        onToggleHideDead = onToggleHideDeadChannels,
-                        onAddReminder = onAddChannelReminder
-                    )
+                )
+        ) {
+            if (isPhone) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(top = topBarHeight, bottom = bottomBarHeight)
+                        .focusGroup()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    content = shellContent
+                )
 
-                    NavTab.JAM -> JamLobbyContent(
-                        profileName = state.activeProfile?.name ?: "Death",
-                        isJoining = state.isJoiningJam,
-                        error = state.jamError,
-                        firstFocusRequester = contentFocusRequester,
-                        onJoinJam = onJoinJam
-                    )
-
-                    NavTab.MY_LIST -> MyListContent(
-                        profileName = state.activeProfile?.name ?: "Perfil",
-                        profileData = state.profileData,
-                        downloads = state.downloads,
-                        firstFocusRequester = contentFocusRequester,
-                        onOpenItem = onOpenDetail,
-                        onPlayChannel = onPlayLiveChannel,
-                        onPlayOfflineDownload = onPlayOfflineDownload,
-                        onDeleteOfflineDownload = onDeleteOfflineDownload,
-                        onRemoveHistory = onRemoveHistory
-                    )
-
-                    NavTab.SEARCH -> SearchContent(
-                        query = state.searchQuery,
-                        recentSearches = state.profileData.recentSearches,
-                        results = state.searchResults,
-                        liveResults = state.searchLiveResults,
-                        searchFilter = state.searchFilter,
-                        favoriteChannelCodes = state.profileData.favoriteChannels.map { it.channelCode }.toSet(),
-                        isLoading = state.isLoading,
-                        error = state.error,
-                        firstFocusRequester = contentFocusRequester,
-                        onQueryChange = onQueryChange,
-                        onSetFilter = onSetSearchFilter,
-                        onSearch = { onSearch(null) },
-                        onPickRecent = { onSearch(it) },
-                        onSelectItem = onOpenDetail,
-                        onSelectLiveChannel = onPlayLiveChannel,
-                        onToggleFavoriteChannel = onToggleFavoriteChannel
-                    )
-
-                    NavTab.SETTINGS -> SettingsScreen(
-                        activeProfile = state.activeProfile,
-                        profileData = state.profileData,
-                        diagnostics = state.diagnostics,
-                        isRunningDiagnostics = state.isRunningDiagnostics,
-                        statusMessage = state.settingsStatus,
-                        otaDownloadUrl = state.otaDownloadUrl,
-                        isCheckingOta = state.isCheckingOta,
-                        cloudSyncConfig = state.cloudSyncConfig,
-                        isSyncingCloud = state.isSyncingCloud,
-                        lanSyncAddress = state.lanSyncAddress,
-                        firstFocusRequester = contentFocusRequester,
-                        onSelectTheme = onSelectTheme,
-                        onToggleUiSounds = onToggleUiSounds,
-                        onToggleHeroAutoPreview = onToggleHeroAutoPreview,
-                        onUpdateSubtitlePrefs = onUpdateSubtitlePrefs,
-                        onSaveCloudSync = onSaveCloudSync,
-                        onSyncCloudNow = onSyncCloudNow,
-                        onToggleLanSync = onToggleLanSync,
-                        onSyncLanPeer = onSyncLanPeer,
-                        onExportBackup = onExportBackup,
-                        onImportBackup = onImportBackup,
-                        onCheckUpdates = onCheckUpdates,
-                        onInstallUpdate = onInstallUpdate,
-                        onSavePin = onSavePin,
-                        onAddM3u = onAddM3u,
-                        onRemoveM3u = onRemoveM3u,
-                        onRunDiagnostics = onRunDiagnostics,
-                        onClearHistory = onClearHistory,
-                        onClearCache = onClearCache
-                    )
-
-                    else -> CatalogContent(
-                        title = state.selectedTab.label,
-                        sections = state.sections,
-                        history = state.profileData.history,
-                        ratings = state.profileData.ratings,
-                        heroPreviewStream = state.heroPreviewStream,
-                        heroPreviewContentId = state.heroPreviewContentId,
-                        focusedItem = state.focusedMediaItem,
-                        catalogSort = state.catalogSort,
-                        yearFilter = state.yearFilter,
-                        availableGenres = state.availableGenres,
-                        selectedGenreId = state.selectedGenreId,
-                        genreCounts = state.genreCounts,
-                        selectedMood = state.selectedMood,
-                        isLoading = state.isLoading,
-                        error = state.error,
-                        firstFocusRequester = contentFocusRequester,
-                        onSetSort = onSetSort,
-                        onSetYearFilter = onSetYearFilter,
-                        onSetGenreFilter = onSetGenreFilter,
-                        onSetMoodFilter = onSetMoodFilter,
-                        onResetFilters = onResetCatalogFilters,
-                        onSurpriseMe = onSurpriseMe,
-                        onRetry = onRetryCatalog,
-                        onItemFocused = onItemFocused,
-                        onRequestHeroPreview = onRequestHeroPreview,
-                        onSelectItem = onOpenDetail,
-                        onRemoveHistory = onRemoveHistory
-                    )
-                }
-
-                // Automatic OTA Update Banner when a newer GitHub Release exists on MAYHEM200/DEATHTV
-                if (!state.otaDownloadUrl.isNullOrBlank() && !state.otaBannerDismissed && state.triggeredReminder == null) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xF212121A),
-                        border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = "🚀 Nueva versión DEATH TV v${state.otaLatestVersion.orEmpty()} disponible",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                val pct = state.otaDownloadProgress
-                                if (pct != null) {
-                                    Text("Descargando actualización: $pct%", color = XuperColors.GoldHighlight, fontSize = 12.sp)
-                                } else if (state.otaReleaseNotes.isNotBlank()) {
-                                    Text(state.otaReleaseNotes, color = XuperColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            TvFocusButton(
-                                onClick = { if (!state.isCheckingOta) onInstallUpdate() },
-                                containerColor = Color(0xFF059669),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = if (state.otaDownloadProgress != null) "${state.otaDownloadProgress}%" else "Actualizar ahora",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            TvFocusButton(
-                                onClick = onDismissOtaBanner,
-                                containerColor = XuperColors.SurfaceElevated,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text("Más tarde", color = Color.White, fontSize = 12.sp) }
-                        }
-                    }
-                }
-
-                // Triggered Live Channel Reminder Banner
-                val rem = state.triggeredReminder
-                if (rem != null) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xEE14141C),
-                        border = BorderStroke(1.5.dp, XuperColors.GoldPrimary),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text("🔔 ¡Empieza en ${rem.channel.name}!", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Button(
-                                onClick = { onPlayLiveChannel(rem.channel) },
-                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                            ) { Text("Ir al canal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            Button(
-                                onClick = onDismissReminder,
-                                colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            ) { Text("Cerrar", color = Color.White, fontSize = 12.sp) }
-                        }
-                    }
-                }
-
-                // Minimalist Luxury Top Action Bar on TV / Tablet (Brand Pill + Quick Icons + Colombia Clock)
-                if (!isCompact) {
-                    TvTopUtilityBar(
-                        activeThemeLabel = AppThemePreset.fromId(state.profileData.themePresetId).label,
-                        selectedTab = state.selectedTab,
-                        onOpenLive = { onSelectTab(if (state.selectedTab == NavTab.LIVE) NavTab.MOVIES else NavTab.LIVE) },
-                        onOpenSearch = { onSelectTab(NavTab.SEARCH) },
-                        onOpenSettings = { onSelectTab(NavTab.SETTINGS) },
-                        onSwitchProfile = onSwitchProfile,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .offset(y = (-52).dp)
-                    )
-                }
-
-                // Floating Live TV PiP Player at Bottom-Right
-                val pip = state.pipPlayback
-                if (pip != null) {
-                    FloatingPipLivePlayer(
-                        stream = pip.stream,
-                        onExpand = onExpandPip,
-                        onClose = onClosePip,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = 12.dp, end = 8.dp)
-                    )
-                }
-
-                if (state.resolvingStream) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xBB000000)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .background(XuperColors.SurfaceCard, RoundedCornerShape(16.dp))
-                                .border(1.dp, XuperColors.GoldPrimary, RoundedCornerShape(16.dp))
-                                .padding(horizontal = 32.dp, vertical = 24.dp)
-                        ) {
-                            CircularProgressIndicator(color = XuperColors.GoldPrimary)
-                            Spacer(Modifier.height(14.dp))
-                            Text("Preparando señal HD...", color = XuperColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            if (isCompact) {
                 // Phone Top Bar (DEATH TV brand + Anime/Kids quick pills + Settings + Profile)
                 MobileTopBar(
                     activeProfile = state.activeProfile,
                     selectedTab = state.selectedTab,
+                    barHeight = topBarHeight,
                     onSelectTab = onSelectTab,
                     onSwitchProfile = onSwitchProfile,
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -770,17 +868,47 @@ private fun MainShell(
                 MobileBottomNavBar(
                     isKids = state.activeProfile?.isKids == true,
                     selectedTab = state.selectedTab,
+                    barHeight = bottomBarHeight,
                     onSelectTab = onSelectTab,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 88.dp)
+                ) {
+                    TvTopUtilityBar(
+                        activeThemeLabel = AppThemePreset.fromId(state.profileData.themePresetId).label,
+                        selectedTab = state.selectedTab,
+                        onOpenLive = { onSelectTab(if (state.selectedTab == NavTab.LIVE) NavTab.MOVIES else NavTab.LIVE) },
+                        onOpenSearch = { onSelectTab(NavTab.SEARCH) },
+                        onOpenSettings = { onSelectTab(NavTab.SETTINGS) },
+                        onSwitchProfile = onSwitchProfile,
+                        modifier = Modifier.padding(top = 12.dp, start = 18.dp, end = 24.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .focusGroup()
+                            .onFocusChanged { if (it.hasFocus) railExpanded = false }
+                            .padding(top = 10.dp, start = 18.dp, end = 24.dp, bottom = 12.dp),
+                        content = shellContent
+                    )
+                }
+
                 // Lightweight overlay scrim when rail is expanded (zero content relayout)
                 if (railExpanded) {
+                    val scrimInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(start = 206.dp)
                             .background(Color(0x66000000))
+                            .clickable(interactionSource = scrimInteraction, indication = null) {
+                                railExpanded = false
+                            }
                     )
                 }
 
@@ -813,69 +941,115 @@ private fun MainShell(
 private fun MobileTopBar(
     activeProfile: UserProfile?,
     selectedTab: NavTab,
+    barHeight: androidx.compose.ui.unit.Dp = 58.dp,
     onSelectTab: (NavTab) -> Unit,
     onSwitchProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val deviceUi = LocalDeviceUiMode.current
+    val compactBrand = deviceUi.isCompactPhone
     Row(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(54.dp)
+            .height(barHeight)
             .background(Color(0xF00B0B10))
             .border(width = 1.dp, color = Color(0xFF1F1F28))
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = if (compactBrand) 6.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compactBrand) 2.dp else 4.dp)
     ) {
         Image(
             painter = painterResource(id = R.drawable.death_tv_logo),
             contentDescription = "DEATH TV",
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(if (compactBrand) 22.dp else 26.dp)
         )
-        Text("DEATH", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-        Text("TV", color = XuperColors.GoldPrimary, fontSize = 15.sp, fontWeight = FontWeight.Black)
+        Text(
+            "DEATH",
+            color = Color.White,
+            fontSize = if (compactBrand) 12.sp else 15.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = if (compactBrand) 0.5.sp else 1.2.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            "TV",
+            color = XuperColors.GoldPrimary,
+            fontSize = if (compactBrand) 12.sp else 15.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1,
+            softWrap = false
+        )
         Spacer(Modifier.weight(1f))
         if (activeProfile?.isKids != true) {
             Box(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (selectedTab == NavTab.ANIME) XuperColors.GoldPrimary else Color(0xFF1B1B24))
-                    .clickable { onSelectTab(NavTab.ANIME) }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .clickable { onSelectTab(NavTab.ANIME) },
+                contentAlignment = Alignment.Center
             ) {
-                Text("Anime", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selectedTab == NavTab.ANIME) XuperColors.GoldPrimary else Color(0xFF1B1B24))
+                        .padding(horizontal = if (compactBrand) 8.dp else 10.dp, vertical = 7.dp)
+                ) {
+                    Text("Anime", color = Color.White, fontSize = if (compactBrand) 10.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
             }
             Box(
                 modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (selectedTab == NavTab.KIDS) XuperColors.GoldPrimary else Color(0xFF1B1B24))
-                    .clickable { onSelectTab(NavTab.KIDS) }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .clickable { onSelectTab(NavTab.KIDS) },
+                contentAlignment = Alignment.Center
             ) {
-                Text("Kids", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selectedTab == NavTab.KIDS) XuperColors.GoldPrimary else Color(0xFF1B1B24))
+                        .padding(horizontal = if (compactBrand) 8.dp else 10.dp, vertical = 7.dp)
+                ) {
+                    Text("Kids", color = Color.White, fontSize = if (compactBrand) 10.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
             }
         }
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(44.dp)
                 .clip(CircleShape)
-                .background(if (selectedTab == NavTab.SETTINGS) XuperColors.GoldPrimary else Color(0xFF1B1B24))
                 .clickable { onSelectTab(NavTab.SETTINGS) },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color.White, modifier = Modifier.size(18.dp))
+            Box(
+                modifier = Modifier
+                    .size(if (compactBrand) 32.dp else 34.dp)
+                    .clip(CircleShape)
+                    .background(if (selectedTab == NavTab.SETTINGS) XuperColors.GoldPrimary else Color(0xFF1B1B24)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color.White, modifier = Modifier.size(if (compactBrand) 17.dp else 18.dp))
+            }
         }
         if (activeProfile != null) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(activeProfile.colorHex))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onSwitchProfile),
                 contentAlignment = Alignment.Center
             ) {
-                Text(activeProfile.name.take(1).uppercase(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                Box(
+                    modifier = Modifier
+                        .size(if (compactBrand) 32.dp else 34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(activeProfile.colorHex)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(activeProfile.name.take(1).uppercase(), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
             }
         }
     }
@@ -885,6 +1059,7 @@ private fun MobileTopBar(
 private fun MobileBottomNavBar(
     isKids: Boolean,
     selectedTab: NavTab,
+    barHeight: androidx.compose.ui.unit.Dp = 62.dp,
     onSelectTab: (NavTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -899,10 +1074,10 @@ private fun MobileBottomNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .height(62.dp)
+            .height(barHeight)
             .background(Color(0xF50B0B10))
             .border(width = 1.dp, color = Color(0xFF1F1F28))
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
@@ -928,11 +1103,12 @@ private fun MobileBottomNavBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onSelectTab(tab) }
-                    .padding(vertical = 5.dp, horizontal = 2.dp),
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = icon,
@@ -940,13 +1116,15 @@ private fun MobileBottomNavBar(
                     tint = if (selected) XuperColors.GoldPrimary else XuperColors.TextSecondary,
                     modifier = Modifier.size(19.dp)
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = shortLabel,
                     color = if (selected) Color.White else XuperColors.TextSecondary,
                     fontSize = 9.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1080,13 +1258,6 @@ private fun TvNavRail(
     val tabRequesters = remember { NavTab.entries.associateWith { FocusRequester() } }
     var wasRailFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(activeProfile?.id) {
-        val initial = if (isKidsProfile) NavTab.KIDS else NavTab.MOVIES
-        try {
-            tabRequesters[initial]?.requestFocus()
-        } catch (_: Exception) {}
-    }
-
     val railWidth = if (expanded) 204.dp else 72.dp
     val showLabels = expanded
 
@@ -1116,7 +1287,7 @@ private fun TvNavRail(
             )
             .border(width = 1.dp, color = XuperColors.GoldPrimary.copy(alpha = 0.28f), shape = RoundedCornerShape(20.dp))
             .padding(vertical = 14.dp, horizontal = if (showLabels) 12.dp else 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = if (showLabels) Alignment.Start else Alignment.CenterHorizontally
     ) {
         @Composable
@@ -1151,27 +1322,34 @@ private fun TvNavRail(
             )
         }
 
-        if (!isKidsProfile) {
-            RailGroupLabel("En vivo")
-            RailTabRow(NavTab.LIVE, "TV", Icons.Default.LiveTv)
-            RailTabRow(NavTab.JAM, "JAM", Icons.Default.Person)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = if (showLabels) Alignment.Start else Alignment.CenterHorizontally
+        ) {
+            if (!isKidsProfile) {
+                RailGroupLabel("En vivo")
+                RailTabRow(NavTab.LIVE, "TV", Icons.Default.LiveTv)
+                RailTabRow(NavTab.JAM, "JAM", Icons.Default.Person)
 
-            RailGroupLabel("Explorar")
-            RailTabRow(NavTab.MOVIES, "PELÍCULAS", Icons.Default.Movie)
-            RailTabRow(NavTab.SERIES, "SERIES", Icons.Default.Tv)
-            RailTabRow(NavTab.KIDS, "KIDS", Icons.Default.ChildCare)
-            RailTabRow(NavTab.ANIME, "ANIME", Icons.Default.Animation)
-        } else {
-            RailGroupLabel("Kids")
-            RailTabRow(NavTab.KIDS, "INFANTIL", Icons.Default.ChildCare)
+                RailGroupLabel("Explorar")
+                RailTabRow(NavTab.MOVIES, "PELÍCULAS", Icons.Default.Movie)
+                RailTabRow(NavTab.SERIES, "SERIES", Icons.Default.Tv)
+                RailTabRow(NavTab.KIDS, "KIDS", Icons.Default.ChildCare)
+                RailTabRow(NavTab.ANIME, "ANIME", Icons.Default.Animation)
+            } else {
+                RailGroupLabel("Kids")
+                RailTabRow(NavTab.KIDS, "INFANTIL", Icons.Default.ChildCare)
+            }
+
+            RailGroupLabel("Tu biblioteca")
+            RailTabRow(NavTab.MY_LIST, "HISTORIAL", Icons.Default.Bookmark)
+            RailTabRow(NavTab.SEARCH, "BUSCAR", Icons.Default.Search)
+            RailTabRow(NavTab.SETTINGS, "AJUSTES", Icons.Default.Settings)
         }
-
-        RailGroupLabel("Tu biblioteca")
-        RailTabRow(NavTab.MY_LIST, "HISTORIAL", Icons.Default.Bookmark)
-        RailTabRow(NavTab.SEARCH, "BUSCAR", Icons.Default.Search)
-        RailTabRow(NavTab.SETTINGS, "AJUSTES", Icons.Default.Settings)
-
-        Spacer(Modifier.weight(1f))
 
         if (activeProfile != null) {
             val interactionSource = remember { MutableInteractionSource() }
@@ -1240,7 +1418,7 @@ private fun TvNavItem(
     val scale = if (focused) 1.02f else 1f
     val bgColor = when {
         focused -> XuperColors.GoldPrimary
-        selected -> Color(0xFF281115)
+        selected -> XuperColors.GoldBadgeBg
         else -> Color.Transparent
     }
     val contentColor = when {
@@ -1341,6 +1519,8 @@ private fun Top10Row(
     onFocused: (MediaItem) -> Unit,
     onClick: (MediaItem) -> Unit
 ) {
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompactPhone = deviceUi.isCompactPhone
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
@@ -1354,21 +1534,22 @@ private fun Top10Row(
         }
         Spacer(Modifier.height(10.dp))
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(start = 10.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 14.dp else 20.dp),
+            contentPadding = PaddingValues(start = if (isCompactPhone) 12.dp else 10.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
         ) {
             itemsIndexed(items.take(10), key = { _, it -> "top10_${it.contentId}" }) { idx, item ->
-                Box(modifier = Modifier.width(178.dp)) {
+                Box(modifier = Modifier.width(if (isCompactPhone) 138.dp else 178.dp)) {
                     Text(
                         text = "${idx + 1}",
-                        color = Color(0x55E50914),
-                        fontSize = 96.sp,
+                        color = XuperColors.GoldPrimary.copy(alpha = 0.34f),
+                        fontSize = if (isCompactPhone) 72.sp else 96.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .offset(x = (-10).dp, y = (-12).dp)
+                            .padding(start = if (isCompactPhone) 2.dp else 0.dp)
+                            .then(if (isCompactPhone) Modifier.padding(bottom = 8.dp) else Modifier)
                     )
-                    Box(modifier = Modifier.padding(start = 32.dp)) {
+                    Box(modifier = Modifier.padding(start = if (isCompactPhone) 24.dp else 32.dp)) {
                         MediaPosterCard(
                             item = item,
                             modifier = if (idx == 0) firstItemModifier else Modifier,
@@ -1402,7 +1583,8 @@ private fun HeroPreviewStrip(
     }
 
     val activeItem = focusedItem ?: slides.getOrNull(slideIndex)
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
 
     Box(
         modifier = Modifier
@@ -1440,7 +1622,7 @@ private fun HeroPreviewStrip(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = if (isCompact) 14.dp else 22.dp, end = if (isCompact) 14.dp else 128.dp, top = 10.dp, bottom = 10.dp),
+                        .padding(horizontal = if (isCompact) 14.dp else 22.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
@@ -1608,7 +1790,9 @@ private fun BentoCinemaShowcase(
     onRequestHeroPreview: (MediaItem) -> Unit = {},
     onSelectItem: (MediaItem) -> Unit
 ) {
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompactHero = deviceUi.isCompactPhone
+    val useRowSpotlight = deviceUi.isPhone
     val heroPool = remember(items) { items.take(8) }
     val pairCount = (heroPool.size / 2).coerceAtLeast(1)
     var pairIdx by remember(heroPool) { mutableIntStateOf(0) }
@@ -1628,7 +1812,7 @@ private fun BentoCinemaShowcase(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Top Row: Dual Wide 16:9 Cinema Hero Cards (1 wide card on portrait phones)
-        if (isCompact) {
+        if (isCompactHero) {
             leftHero?.let { item ->
                 BentoWideCard(
                     item = item,
@@ -1702,7 +1886,7 @@ private fun BentoCinemaShowcase(
 
         // Middle Row: 4 Horizontal 16:9 Spotlight Cards
         if (spotlightFour.isNotEmpty()) {
-            if (isCompact) {
+            if (useRowSpotlight) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(horizontal = 2.dp)
@@ -2052,7 +2236,7 @@ private fun CatalogContent(
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                             ) {
                                 itemsIndexed(section.items, key = { _, it -> "${section.title}_${it.contentId}" }) { itemIdx, item ->
-                                    val assignFirst = history.isEmpty() && !showTop10 && secIdx == 0 && itemIdx == 0
+                                    val assignFirst = !showBento && history.isEmpty() && !showTop10 && secIdx == 0 && itemIdx == 0
                                     MediaPosterCard(
                                         item = item,
                                         modifier = if (assignFirst) Modifier.focusRequester(firstFocusRequester) else Modifier,
@@ -2077,7 +2261,8 @@ private fun JamLobbyContent(
     firstFocusRequester: FocusRequester,
     onJoinJam: (String) -> Unit
 ) {
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
     var codeInput by remember { mutableStateOf("") }
     LazyColumn(
         modifier = Modifier
@@ -2227,6 +2412,7 @@ private fun MyListContent(
     firstFocusRequester: FocusRequester,
     onOpenItem: (MediaItem) -> Unit,
     onPlayChannel: (LiveChannel) -> Unit,
+    onToggleFavoriteChannel: (LiveChannel) -> Unit = {},
     onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
     onDeleteOfflineDownload: (String) -> Unit = {},
     onRemoveHistory: (String) -> Unit = {}
@@ -2300,17 +2486,26 @@ private fun MyListContent(
                                         ) {
                                             Text(statusLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
                                         }
-                                        Box(
+                                        val deleteInteraction = remember { MutableInteractionSource() }
+                                        val deleteFocused by deleteInteraction.collectIsFocusedAsState()
+                                        Surface(
+                                            onClick = { onDeleteOfflineDownload(dl.downloadId) },
+                                            interactionSource = deleteInteraction,
+                                            shape = CircleShape,
+                                            color = if (deleteFocused) Color(0xFFDC2626) else Color(0xBB0A0A0F),
+                                            border = BorderStroke(
+                                                width = if (deleteFocused) 2.dp else 1.dp,
+                                                color = if (deleteFocused) Color.White else Color(0x44FFFFFF)
+                                            ),
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
-                                                .padding(8.dp)
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xBB0A0A0F))
-                                                .clickable { onDeleteOfflineDownload(dl.downloadId) },
-                                            contentAlignment = Alignment.Center
+                                                .padding(6.dp)
+                                                .size(40.dp)
+                                                .onTvSelectKey { onDeleteOfflineDownload(dl.downloadId) }
                                         ) {
-                                            Icon(Icons.Default.Close, contentDescription = "Eliminar descarga", tint = Color.White, modifier = Modifier.size(15.dp))
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.Close, contentDescription = "Eliminar descarga", tint = Color.White, modifier = Modifier.size(18.dp))
+                                            }
                                         }
                                         Column(
                                             modifier = Modifier
@@ -2364,7 +2559,7 @@ private fun MyListContent(
                             Spacer(Modifier.height(10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 itemsIndexed(profileData.favorites, key = { _, f -> "f_${f.contentId}" }) { idx, item ->
-                                    val assign = profileData.history.isEmpty() && idx == 0
+                                    val assign = downloads.isEmpty() && profileData.history.isEmpty() && idx == 0
                                     MediaPosterCard(
                                         item = item,
                                         modifier = if (assign) Modifier.focusRequester(firstFocusRequester) else Modifier,
@@ -2382,13 +2577,16 @@ private fun MyListContent(
                             Text("Canales Favoritos (${profileData.favoriteChannels.size})", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(profileData.favoriteChannels, key = { "fc_${it.channelCode}" }) { ch ->
+                                itemsIndexed(profileData.favoriteChannels, key = { _, it -> "fc_${it.channelCode}" }) { idx, ch ->
+                                    val assignChannel = downloads.isEmpty() && profileData.history.isEmpty() && profileData.favorites.isEmpty() && idx == 0
                                     LiveChannelCard(
                                         channel = ch,
                                         isFavorite = true,
-                                        modifier = Modifier.width(230.dp),
+                                        modifier = Modifier
+                                            .width(230.dp)
+                                            .then(if (assignChannel) Modifier.focusRequester(firstFocusRequester) else Modifier),
                                         onClick = { onPlayChannel(ch) },
-                                        onToggleFavorite = {}
+                                        onToggleFavorite = { onToggleFavoriteChannel(ch) }
                                     )
                                 }
                             }
@@ -2426,7 +2624,8 @@ private fun MediaPosterCard(
         label = "posterScale"
     )
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
     val cardWidth = if (isCompact) 110.dp else 146.dp
     val cardHeight = if (isCompact) 158.dp else 206.dp
 
@@ -2570,7 +2769,8 @@ private fun LiveTvContent(
 ) {
     var focusedChannel by remember(channels) { mutableStateOf(channels.firstOrNull()) }
     var reminderToast by remember { mutableStateOf<String?>(null) }
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Live TV Spotlight Preview Banner with Live EPG
@@ -2593,7 +2793,7 @@ private fun LiveTvContent(
                 .padding(horizontal = if (isCompact) 12.dp else 18.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxSize().padding(end = if (isCompact) 0.dp else 132.dp),
+                modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp)
             ) {
@@ -2749,7 +2949,7 @@ private fun LiveTvContent(
             }
             else -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = if (isCompact) 158.dp else 225.dp),
+                    columns = GridCells.Adaptive(minSize = if (isCompact) 168.dp else 225.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp, start = 4.dp, end = 4.dp)
@@ -2907,14 +3107,29 @@ private fun LiveChannelCard(
                         )
                     }
                 }
-                Icon(
-                    imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                    contentDescription = "Favorito",
-                    tint = if (isFavorite) XuperColors.StarGold else XuperColors.TextMuted,
+                val favInteraction = remember { MutableInteractionSource() }
+                val favFocused by favInteraction.collectIsFocusedAsState()
+                Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clickable(onClick = onToggleFavorite)
-                )
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(if (favFocused) Color(0xFF2E2E3A) else Color.Transparent)
+                        .border(
+                            width = if (favFocused) 2.dp else 0.dp,
+                            color = if (favFocused) XuperColors.FocusWhite else Color.Transparent,
+                            shape = CircleShape
+                        )
+                        .onTvSelectKey(onToggleFavorite)
+                        .clickable(interactionSource = favInteraction, indication = null, onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = "Favorito",
+                        tint = if (isFavorite) XuperColors.StarGold else XuperColors.TextMuted,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
@@ -2988,14 +3203,28 @@ private fun SearchContent(
         }
     }
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
+    val launchVoiceSearch: () -> Unit = {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-CO")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Di el nombre de la película, serie o canal...")
+            }
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            voiceNote = "Búsqueda por voz no disponible en este dispositivo"
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(end = if (isCompact) 0.dp else 132.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Buscador DEATH TV", color = XuperColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Buscador DEATH TV", color = XuperColors.TextPrimary, fontSize = if (isCompact) 20.sp else 24.sp, fontWeight = FontWeight.Bold)
             if (results.isNotEmpty() || liveResults.isNotEmpty()) {
                 Text(
                     text = "${results.size} títulos • ${liveResults.size} canales",
@@ -3006,55 +3235,92 @@ private fun SearchContent(
         }
         Spacer(Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(end = 132.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Escribe película, serie, anime o canal (ej. ESPN, Betty)...", color = XuperColors.TextMuted) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { triggerButtonSearch() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = XuperColors.TextPrimary,
-                    unfocusedTextColor = XuperColors.TextPrimary,
-                    focusedBorderColor = XuperColors.GoldPrimary,
-                    unfocusedBorderColor = XuperColors.BorderSubtle
+        if (isCompact) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Película, serie, anime o canal...", color = XuperColors.TextMuted) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { triggerButtonSearch() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = XuperColors.TextPrimary,
+                        unfocusedTextColor = XuperColors.TextPrimary,
+                        focusedBorderColor = XuperColors.GoldPrimary,
+                        unfocusedBorderColor = XuperColors.BorderSubtle
+                    )
                 )
-            )
-            if (query.isNotBlank()) {
-                TvActionButton(label = "Limpiar", primary = false, onClick = { onQueryChange("") })
-            }
-            TvActionButton(
-                label = "Voz",
-                primary = false,
-                icon = Icons.Default.Mic,
-                onClick = {
-                    try {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-CO")
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Di el nombre de la película, serie o canal...")
-                        }
-                        voiceLauncher.launch(intent)
-                    } catch (_: Exception) {
-                        voiceNote = "Búsqueda por voz no disponible en este dispositivo"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (query.isNotBlank()) {
+                        TvActionButton(label = "Limpiar", primary = false, onClick = { onQueryChange("") })
                     }
+                    TvActionButton(
+                        label = "Voz",
+                        primary = false,
+                        icon = Icons.Default.Mic,
+                        onClick = launchVoiceSearch
+                    )
+                    TvActionButton(
+                        label = "Buscar",
+                        primary = true,
+                        icon = Icons.Default.Search,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchBtnFocus)
+                            .focusRequester(firstFocusRequester),
+                        onClick = triggerButtonSearch
+                    )
                 }
-            )
-            TvActionButton(
-                label = "Buscar",
-                primary = true,
-                icon = Icons.Default.Search,
-                modifier = Modifier
-                    .focusRequester(searchBtnFocus)
-                    .focusRequester(firstFocusRequester),
-                onClick = triggerButtonSearch
-            )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Escribe película, serie, anime o canal (ej. ESPN, Betty)...", color = XuperColors.TextMuted) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { triggerButtonSearch() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = XuperColors.TextPrimary,
+                        unfocusedTextColor = XuperColors.TextPrimary,
+                        focusedBorderColor = XuperColors.GoldPrimary,
+                        unfocusedBorderColor = XuperColors.BorderSubtle
+                    )
+                )
+                if (query.isNotBlank()) {
+                    TvActionButton(label = "Limpiar", primary = false, onClick = { onQueryChange("") })
+                }
+                TvActionButton(
+                    label = "Voz",
+                    primary = false,
+                    icon = Icons.Default.Mic,
+                    onClick = launchVoiceSearch
+                )
+                TvActionButton(
+                    label = "Buscar",
+                    primary = true,
+                    icon = Icons.Default.Search,
+                    modifier = Modifier
+                        .focusRequester(searchBtnFocus)
+                        .focusRequester(firstFocusRequester),
+                    onClick = triggerButtonSearch
+                )
+            }
         }
 
         if (!voiceNote.isNullOrBlank()) {
@@ -3123,41 +3389,47 @@ private fun SearchContent(
             error != null && visibleVod.isEmpty() && visibleLive.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(error, color = XuperColors.TextSecondary, fontSize = 16.sp)
             }
-            else -> LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
-            ) {
-                if (visibleLive.isNotEmpty()) {
-                    item(key = "search_live_row") {
-                        Column {
-                            Text("Canales en Vivo (${visibleLive.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(visibleLive, key = { "sl_${it.channelCode}" }) { ch ->
-                                    LiveChannelCard(
-                                        channel = ch,
-                                        isFavorite = favoriteChannelCodes.contains(ch.channelCode),
-                                        modifier = Modifier.width(240.dp),
-                                        onClick = { onSelectLiveChannel(ch) },
-                                        onToggleFavorite = { onToggleFavoriteChannel(ch) }
-                                    )
+            else -> BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val cardWidthDp = if (isCompact) 110 else 146
+                val spacingDp = 14
+                val vodCols = ((maxWidth.value.toInt() + spacingDp) / (cardWidthDp + spacingDp)).coerceIn(2, 6)
+                val chunked = visibleVod.chunked(vodCols)
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp)
+                ) {
+                    if (visibleLive.isNotEmpty()) {
+                        item(key = "search_live_row") {
+                            Column {
+                                Text("Canales en Vivo (${visibleLive.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(visibleLive, key = { "sl_${it.channelCode}" }) { ch ->
+                                        LiveChannelCard(
+                                            channel = ch,
+                                            isFavorite = favoriteChannelCodes.contains(ch.channelCode),
+                                            modifier = Modifier.width(240.dp),
+                                            onClick = { onSelectLiveChannel(ch) },
+                                            onToggleFavorite = { onToggleFavoriteChannel(ch) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if (visibleVod.isNotEmpty()) {
-                    item(key = "search_vod_header") {
-                        Text("Películas y Series (${visibleVod.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    }
-                    val chunked = visibleVod.chunked(5)
-                    itemsIndexed(chunked, key = { idx, _ -> "vod_row_$idx" }) { _, rowItems ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            rowItems.forEach { item ->
-                                MediaPosterCard(item = item, onClick = { onSelectItem(item) })
+                    if (visibleVod.isNotEmpty()) {
+                        item(key = "search_vod_header") {
+                            Text("Películas y Series (${visibleVod.size})", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        }
+                        itemsIndexed(chunked, key = { idx, _ -> "vod_row_$idx" }) { _, rowItems ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                rowItems.forEach { item ->
+                                    MediaPosterCard(item = item, onClick = { onSelectItem(item) })
+                                }
                             }
                         }
                     }
@@ -3191,7 +3463,8 @@ private fun TvActionButton(
         else -> XuperColors.SurfaceCard
     }
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
     Button(
         onClick = {
             TvSoundFx.playClick(view)
@@ -3199,7 +3472,7 @@ private fun TvActionButton(
         },
         interactionSource = interactionSource,
         modifier = modifier
-            .height(if (isCompact) 40.dp else 48.dp)
+            .height(if (isCompact) 44.dp else 48.dp)
             .scale(scale)
             .onTvSelectKey {
                 TvSoundFx.playClick(view)
@@ -3290,7 +3563,8 @@ private fun ContinueWatchingCard(
         }
     }
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val deviceUi = LocalDeviceUiMode.current
+    val isCompact = deviceUi.isCompactPhone
     Column(modifier = modifier.width(if (isCompact) 210.dp else 268.dp)) {
         Box(
             modifier = Modifier
@@ -3341,20 +3615,27 @@ private fun ContinueWatchingCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(28.dp)
+                    .padding(4.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (removeFocused) Color(0xFFDC2626) else Color(0xBB0A0A0F))
-                    .border(
-                        width = if (removeFocused) 2.dp else 1.dp,
-                        color = if (removeFocused) Color.White else Color(0x44FFFFFF),
-                        shape = CircleShape
-                    )
                     .onTvSelectKey(onRemove)
                     .clickable(interactionSource = removeInteraction, indication = null, onClick = onRemove),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Quitar de Seguir viendo", tint = Color.White, modifier = Modifier.size(15.dp))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(if (removeFocused) Color(0xFFDC2626) else Color(0xCC0A0A0F))
+                        .border(
+                            width = if (removeFocused) 2.dp else 1.dp,
+                            color = if (removeFocused) Color.White else Color(0x44FFFFFF),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Quitar de Seguir viendo", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
             }
             // Center Play Icon when focused
             if (focused) {
@@ -3522,12 +3803,14 @@ private fun DetailScreen(
                 )
         )
 
-        val isCompact = LocalConfiguration.current.screenWidthDp < 600
+        val deviceUi = LocalDeviceUiMode.current
+        val isPhone = deviceUi.isPhone
+        val isCompact = deviceUi.isCompactPhone
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (isCompact) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+                .then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
                 .padding(horizontal = if (isCompact) 16.dp else 34.dp),
             contentPadding = PaddingValues(top = 20.dp, bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -3678,97 +3961,186 @@ private fun DetailScreen(
                             downloads.firstOrNull { it.downloadId == detail.contentId }
                         }
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            item {
+                        if (isCompact) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 TvActionButton(
                                     label = playLabel,
                                     primary = true,
                                     icon = Icons.Default.PlayArrow,
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .focusRequester(playFocus)
                                         .then(heroKeepTopModifier),
                                     onClick = onPlayMovie
                                 )
-                            }
-                            if (hasResume) {
-                                item {
-                                    TvActionButton(
-                                        label = "Desde el inicio",
-                                        primary = false,
-                                        modifier = heroKeepTopModifier,
-                                        onClick = onPlayFromStart
-                                    )
-                                }
-                            }
-                            item {
-                                TvActionButton(
-                                    label = "🎉 Crear Jam",
-                                    primary = false,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = onCreateJam
-                                )
-                            }
-                            if (!detail.isSeries) {
-                                item {
-                                    val dlLabel = when (movieDownload?.status) {
-                                        DownloadStatus.COMPLETED -> "✓ Ver Offline"
-                                        DownloadStatus.DOWNLOADING -> "⬇ ${movieDownload.progressPercent}%"
-                                        else -> "⬇ Descargar"
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (hasResume) {
+                                        TvActionButton(
+                                            label = "Desde el inicio",
+                                            primary = false,
+                                            modifier = heroKeepTopModifier,
+                                            onClick = onPlayFromStart
+                                        )
                                     }
                                     TvActionButton(
-                                        label = dlLabel,
+                                        label = "🎉 Crear Jam",
                                         primary = false,
                                         modifier = heroKeepTopModifier,
-                                        onClick = {
-                                            if (movieDownload?.status == DownloadStatus.COMPLETED) {
-                                                onPlayOfflineDownload(movieDownload)
-                                            } else {
-                                                onDownloadMovie()
-                                            }
+                                        onClick = onCreateJam
+                                    )
+                                    if (!detail.isSeries) {
+                                        val dlLabel = when (movieDownload?.status) {
+                                            DownloadStatus.COMPLETED -> "✓ Ver Offline"
+                                            DownloadStatus.DOWNLOADING -> "⬇ ${movieDownload.progressPercent}%"
+                                            else -> "⬇ Descargar"
                                         }
+                                        TvActionButton(
+                                            label = dlLabel,
+                                            primary = false,
+                                            modifier = heroKeepTopModifier,
+                                            onClick = {
+                                                if (movieDownload?.status == DownloadStatus.COMPLETED) {
+                                                    onPlayOfflineDownload(movieDownload)
+                                                } else {
+                                                    onDownloadMovie()
+                                                }
+                                            }
+                                        )
+                                    }
+                                    TvActionButton(
+                                        label = if (isFavorite) "En Mi Lista" else "Mi Lista",
+                                        primary = false,
+                                        icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onToggleFavorite
+                                    )
+                                    TvActionButton(
+                                        label = if (userRating == 1) "👍 Te gustó" else "👍 Me gustó",
+                                        primary = userRating == 1,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { onSetRating(1) }
+                                    )
+                                    TvActionButton(
+                                        label = if (userRating == -1) "👎 Oculto" else "👎 No es para mí",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { onSetRating(-1) }
+                                    )
+                                    TvActionButton(
+                                        label = "Tráiler",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onWatchTrailer
+                                    )
+                                    TvActionButton(
+                                        label = "Volver",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onBack
                                     )
                                 }
                             }
-                            item {
-                                TvActionButton(
-                                    label = if (isFavorite) "En Mi Lista" else "Mi Lista",
-                                    primary = false,
-                                    icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = onToggleFavorite
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    label = if (userRating == 1) "👍 Te gustó" else "👍 Me gustó",
-                                    primary = userRating == 1,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = { onSetRating(1) }
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    label = if (userRating == -1) "👎 Oculto" else "👎 No es para mí",
-                                    primary = false,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = { onSetRating(-1) }
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    label = "Tráiler",
-                                    primary = false,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = onWatchTrailer
-                                )
-                            }
-                            item {
-                                TvActionButton(
-                                    label = "Volver",
-                                    primary = false,
-                                    modifier = heroKeepTopModifier,
-                                    onClick = onBack
-                                )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                item {
+                                    TvActionButton(
+                                        label = playLabel,
+                                        primary = true,
+                                        icon = Icons.Default.PlayArrow,
+                                        modifier = Modifier
+                                            .focusRequester(playFocus)
+                                            .then(heroKeepTopModifier),
+                                        onClick = onPlayMovie
+                                    )
+                                }
+                                if (hasResume) {
+                                    item {
+                                        TvActionButton(
+                                            label = "Desde el inicio",
+                                            primary = false,
+                                            modifier = heroKeepTopModifier,
+                                            onClick = onPlayFromStart
+                                        )
+                                    }
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = "🎉 Crear Jam",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onCreateJam
+                                    )
+                                }
+                                if (!detail.isSeries) {
+                                    item {
+                                        val dlLabel = when (movieDownload?.status) {
+                                            DownloadStatus.COMPLETED -> "✓ Ver Offline"
+                                            DownloadStatus.DOWNLOADING -> "⬇ ${movieDownload.progressPercent}%"
+                                            else -> "⬇ Descargar"
+                                        }
+                                        TvActionButton(
+                                            label = dlLabel,
+                                            primary = false,
+                                            modifier = heroKeepTopModifier,
+                                            onClick = {
+                                                if (movieDownload?.status == DownloadStatus.COMPLETED) {
+                                                    onPlayOfflineDownload(movieDownload)
+                                                } else {
+                                                    onDownloadMovie()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = if (isFavorite) "En Mi Lista" else "Mi Lista",
+                                        primary = false,
+                                        icon = if (isFavorite) Icons.Default.Check else Icons.Default.Add,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onToggleFavorite
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = if (userRating == 1) "👍 Te gustó" else "👍 Me gustó",
+                                        primary = userRating == 1,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { onSetRating(1) }
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = if (userRating == -1) "👎 Oculto" else "👎 No es para mí",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { onSetRating(-1) }
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = "Tráiler",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onWatchTrailer
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = "Volver",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = onBack
+                                    )
+                                }
                             }
                         }
 
@@ -3828,11 +4200,116 @@ private fun DetailScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(12.dp))
+
+                        // Fast episode navigation for long series: block chips (1-20, 21-40...) + "Ir al episodio #"
+                        val epBlockSize = 20
+                        val hasManyEps = detail.episodes.size > 24
+                        val epBlocks = remember(detail.episodes) { detail.episodes.chunked(epBlockSize) }
+                        val resumeEpNumber = historyEntry?.episodeNumber ?: 0
+                        val resumeBlock = remember(detail.contentId, detail.episodes.size, resumeEpNumber) {
+                            val idx = detail.episodes.indexOfFirst { it.number == resumeEpNumber }
+                            if (idx >= 0) idx / epBlockSize else 0
+                        }
+                        var selectedEpBlock by remember(detail.contentId, detail.episodes.size) { mutableIntStateOf(resumeBlock) }
+                        var jumpInput by remember(detail.contentId) { mutableStateOf("") }
+                        var jumpTarget by remember(detail.contentId) { mutableIntStateOf(-1) }
+                        var jumpError by remember(detail.contentId) { mutableStateOf<String?>(null) }
+                        val epRowState = rememberLazyListState()
+                        val visibleEpisodes = if (hasManyEps) {
+                            epBlocks.getOrElse(selectedEpBlock) { epBlocks.first() }
+                        } else detail.episodes
+
+                        val doJump: () -> Unit = {
+                            val n = jumpInput.trim().toIntOrNull()
+                            val idx = if (n != null) detail.episodes.indexOfFirst { it.number == n } else -1
+                            if (idx >= 0) {
+                                jumpError = null
+                                selectedEpBlock = idx / epBlockSize
+                                jumpTarget = n ?: -1
+                            } else {
+                                jumpError = "No existe el episodio ${jumpInput.trim()} (1-${detail.episodes.lastOrNull()?.number ?: detail.episodes.size})"
+                            }
+                        }
+
+                        LaunchedEffect(jumpTarget, selectedEpBlock) {
+                            if (jumpTarget >= 0) {
+                                val idx = visibleEpisodes.indexOfFirst { it.number == jumpTarget }
+                                if (idx >= 0) epRowState.animateScrollToItem(idx)
+                                jumpTarget = -1
+                            }
+                        }
+                        LaunchedEffect(detail.contentId, detail.episodes.size) {
+                            if (resumeEpNumber > 0) {
+                                val idx = visibleEpisodes.indexOfFirst { it.number == resumeEpNumber }
+                                if (idx > 0) epRowState.scrollToItem(idx)
+                            }
+                        }
+
+                        if (hasManyEps) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp)
+                            ) {
+                                itemsIndexed(epBlocks) { bIdx, block ->
+                                    val first = block.first().number
+                                    val last = block.last().number
+                                    FilterChipTv(
+                                        label = if (resumeBlock == bIdx && resumeEpNumber > 0) "▶ $first-$last" else "$first-$last",
+                                        selected = bIdx == selectedEpBlock,
+                                        onClick = {
+                                            selectedEpBlock = bIdx
+                                            jumpTarget = first
+                                        }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = jumpInput,
+                                    onValueChange = { jumpInput = it.filter { c -> c.isDigit() }.take(4); jumpError = null },
+                                    singleLine = true,
+                                    placeholder = { Text("Ir al episodio #", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                        imeAction = ImeAction.Go
+                                    ),
+                                    keyboardActions = KeyboardActions(onGo = { doJump() }),
+                                    modifier = Modifier.width(if (isCompact) 150.dp else 190.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = XuperColors.TextPrimary,
+                                        unfocusedTextColor = XuperColors.TextPrimary,
+                                        focusedBorderColor = XuperColors.GoldPrimary,
+                                        unfocusedBorderColor = XuperColors.BorderSubtle
+                                    )
+                                )
+                                TvActionButton(label = "Ir", primary = true, onClick = doJump)
+                                if (resumeEpNumber > 0) {
+                                    TvActionButton(
+                                        label = "Mi episodio (E$resumeEpNumber)",
+                                        primary = false,
+                                        onClick = {
+                                            selectedEpBlock = resumeBlock
+                                            jumpTarget = resumeEpNumber
+                                        }
+                                    )
+                                }
+                            }
+                            if (!jumpError.isNullOrBlank()) {
+                                Text(jumpError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
                         LazyRow(
+                            state = epRowState,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp)
                         ) {
-                            items(detail.episodes, key = { it.contentId }) { ep ->
+                            items(visibleEpisodes, key = { it.contentId }) { ep ->
                                 val epProg = episodeProgress[ep.contentId]
                                 val isWatched = watchedEpisodes.contains(ep.contentId) || (epProg != null && epProg.progressFraction >= 0.92f)
                                 val isInProgress = !isWatched && epProg != null && epProg.positionMs > 5_000L
@@ -3874,79 +4351,69 @@ private fun DetailScreen(
                                                 )
                                             )
                                     )
-                                    // Top-left Episode number + optional duration pill
+                                    // Top badges: episode number + optional duration on left, watched/progress on right
                                     Row(
                                         modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .padding(if (isCompact) 8.dp else 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        Row(
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("EP ${ep.number}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                                        }
-                                        if (ep.duration.isNotBlank()) {
                                             Box(
                                                 modifier = Modifier
-                                                    .background(Color(0xBB0A0A0F), RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                                    .background(XuperColors.GoldPrimary, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
                                             ) {
-                                                Text(ep.duration, color = XuperColors.TextWarm, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("EP ${ep.number}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                                            }
+                                            if (ep.duration.isNotBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(Color(0xBB0A0A0F), RoundedCornerShape(6.dp))
+                                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                                ) {
+                                                    Text(
+                                                        text = ep.duration,
+                                                        color = XuperColors.TextWarm,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
-                                        val epDl = downloads.firstOrNull { it.downloadId == ep.contentId }
-                                        val epDlLabel = when (epDl?.status) {
-                                            DownloadStatus.COMPLETED -> "✓ OFFLINE"
-                                            DownloadStatus.DOWNLOADING -> "⬇ ${epDl.progressPercent}%"
-                                            else -> "⬇"
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .background(
-                                                    if (epDl?.status == DownloadStatus.COMPLETED) Color(0xDD059669) else Color(0xBB0A0A0F),
-                                                    RoundedCornerShape(6.dp)
+                                        if (isWatched) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(Color(0xDD059669), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                Text("✓ VISTO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                                            }
+                                        } else if (isInProgress && epProg != null) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(Color(0xE6D97706), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = "▶ ${formatShortMs(epProg.positionMs)}",
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
-                                                .clickable {
-                                                    if (epDl?.status == DownloadStatus.COMPLETED) {
-                                                        onPlayOfflineDownload(epDl)
-                                                    } else {
-                                                        onDownloadEpisode(ep)
-                                                    }
-                                                }
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(epDlLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                                        }
-                                    }
-                                    // Top-right Watched or In-Progress status badge
-                                    if (isWatched) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(10.dp)
-                                                .background(Color(0xDD059669), RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text("✓ VISTO", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                                        }
-                                    } else if (isInProgress && epProg != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(10.dp)
-                                                .background(Color(0xE6D97706), RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = "▶ ${formatShortMs(epProg.positionMs)}",
-                                                color = Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
+                                            }
                                         }
                                     }
                                     // Center Play Icon on focus
@@ -3962,35 +4429,80 @@ private fun DetailScreen(
                                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                                         }
                                     }
+                                    val epDl = downloads.firstOrNull { it.downloadId == ep.contentId }
+                                    val epDlLabel = when (epDl?.status) {
+                                        DownloadStatus.COMPLETED -> if (isCompact) "✓ OFF" else "✓ OFFLINE"
+                                        DownloadStatus.DOWNLOADING -> "⬇ ${epDl.progressPercent}%"
+                                        else -> "⬇"
+                                    }
+                                    val dlInteraction = remember { MutableInteractionSource() }
+                                    val dlFocused by dlInteraction.collectIsFocusedAsState()
+                                    val onEpDownloadClick: () -> Unit = {
+                                        if (epDl?.status == DownloadStatus.COMPLETED) {
+                                            onPlayOfflineDownload(epDl)
+                                        } else {
+                                            onDownloadEpisode(ep)
+                                        }
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .align(Alignment.BottomStart)
                                             .fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                            Text(
-                                                text = ep.title,
-                                                color = Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (ep.description.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.Bottom
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = ep.description,
-                                                    color = XuperColors.TextSecondary,
-                                                    fontSize = 11.sp,
+                                                    text = ep.title,
+                                                    color = Color.White,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                            } else if (isInProgress && epProg != null && epProg.remainingMinutes > 0) {
-                                                Text(
-                                                    text = "Quedan ${epProg.remainingMinutes} min",
-                                                    color = XuperColors.GoldHighlight,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
+                                                if (ep.description.isNotBlank()) {
+                                                    Text(
+                                                        text = ep.description,
+                                                        color = XuperColors.TextSecondary,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                } else if (isInProgress && epProg != null && epProg.remainingMinutes > 0) {
+                                                    Text(
+                                                        text = "Quedan ${epProg.remainingMinutes} min",
+                                                        color = XuperColors.GoldHighlight,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                onClick = onEpDownloadClick,
+                                                interactionSource = dlInteraction,
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (epDl?.status == DownloadStatus.COMPLETED) Color(0xDD059669) else Color(0xCC0A0A0F),
+                                                border = BorderStroke(
+                                                    width = if (dlFocused) 2.dp else 1.dp,
+                                                    color = if (dlFocused) XuperColors.FocusWhite else Color(0x44FFFFFF)
+                                                ),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 44.dp, minHeight = 36.dp)
+                                                    .onTvSelectKey(onEpDownloadClick)
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(epDlLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                                                }
                                             }
                                         }
                                         // Per-episode progress bar (Netflix/Max style)

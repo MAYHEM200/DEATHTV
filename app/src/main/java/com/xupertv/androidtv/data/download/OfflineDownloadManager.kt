@@ -5,10 +5,14 @@ import android.os.Environment
 import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.network.XuperHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +46,7 @@ class OfflineDownloadManager(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val stateLock = Any()
 
     private val downloadDir: File by lazy {
         val base = appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: appContext.filesDir
@@ -62,7 +67,7 @@ class OfflineDownloadManager(context: Context) {
         subtitle: String,
         stream: ResolvedStream
     ) {
-        if (activeJobs.containsKey(downloadId)) return
+        if (activeJobs[downloadId]?.isActive == true) return
         val existing = getEntry(downloadId)
         if (existing != null && existing.status == DownloadStatus.COMPLETED && File(existing.localPath).exists()) {
             return
@@ -74,7 +79,20 @@ class OfflineDownloadManager(context: Context) {
             stream.url.contains(".m3u8", ignoreCase = true) -> "m3u8"
             else -> "mp4"
         }
-        val targetFile = File(downloadDir, "${safeName}.$ext")
+        val directUrl = if (ext == "m3u8") {
+            stream.backupUrls.firstOrNull {
+                !it.contains(".m3u8", ignoreCase = true) &&
+                    (it.contains(".mp4", ignoreCase = true) || it.contains(".mkv", ignoreCase = true))
+            }
+        } else null
+        val actualFile = when {
+            ext != "m3u8" -> File(downloadDir, "${safeName}.$ext")
+            directUrl != null -> {
+                val directExt = if (directUrl.contains(".mkv", ignoreCase = true)) "mkv" else "mp4"
+                File(downloadDir, "${safeName}.$directExt")
+            }
+            else -> File(downloadDir, "${safeName}.ts")
+        }
 
         upsert(
             OfflineDownloadEntry(
@@ -82,40 +100,40 @@ class OfflineDownloadManager(context: Context) {
                 item = item,
                 title = title,
                 subtitle = subtitle,
-                localPath = targetFile.absolutePath,
+                localPath = actualFile.absolutePath,
                 progressPercent = 1,
                 status = DownloadStatus.DOWNLOADING
             )
         )
 
-        val job = scope.launch {
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (ext == "m3u8") {
-                    // For HLS streams, check if any backupUrl is a direct MP4/MKV first
-                    val directUrl = stream.backupUrls.firstOrNull {
-                        !it.contains(".m3u8", ignoreCase = true) && (it.contains(".mp4", ignoreCase = true) || it.contains(".mkv", ignoreCase = true))
-                    }
                     if (directUrl != null) {
-                        val mp4File = File(downloadDir, "${safeName}.mp4")
-                        downloadFile(downloadId, directUrl, stream.headers, mp4File)
+                        downloadFile(downloadId, directUrl, stream.headers, actualFile)
                     } else {
-                        // Fallback: download manifest + first playable TS segment or fail cleanly with message
-                        downloadHlsSegments(downloadId, stream.url, stream.headers, File(downloadDir, "${safeName}.ts"))
+                        // Fallback: download manifest + playable TS segments
+                        downloadHlsSegments(downloadId, stream.url, stream.headers, actualFile)
                     }
                 } else {
-                    downloadFile(downloadId, stream.url, stream.headers, targetFile)
+                    downloadFile(downloadId, stream.url, stream.headers, actualFile)
                 }
+            } catch (e: CancellationException) {
+                runCatching { actualFile.delete() }
+                throw e
             } catch (e: Exception) {
-                runCatching { targetFile.delete() }
+                runCatching { actualFile.delete() }
                 updateStatus(downloadId, DownloadStatus.FAILED, error = e.message ?: "Error de descarga")
             } finally {
-                activeJobs.remove(downloadId)
+                activeJobs.remove(downloadId, job)
             }
         }
         activeJobs[downloadId] = job
+        job.start()
     }
 
-    private fun downloadFile(
+    private suspend fun downloadFile(
         downloadId: String,
         url: String,
         headers: Map<String, String>,
@@ -134,6 +152,7 @@ class OfflineDownloadManager(context: Context) {
                 FileOutputStream(targetFile).use { output ->
                     val buffer = ByteArray(32 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
@@ -154,7 +173,7 @@ class OfflineDownloadManager(context: Context) {
         }
     }
 
-    private fun downloadHlsSegments(
+    private suspend fun downloadHlsSegments(
         downloadId: String,
         m3u8Url: String,
         headers: Map<String, String>,
@@ -189,6 +208,7 @@ class OfflineDownloadManager(context: Context) {
         var totalBytes = 0L
         FileOutputStream(targetTsFile).use { output ->
             segments.forEachIndexed { idx, seg ->
+                currentCoroutineContext().ensureActive()
                 val segUrl = if (seg.startsWith("http")) seg else effectiveBase + seg
                 val sReq = Request.Builder().url(segUrl).get().apply {
                     headers.forEach { (k, v) -> header(k, v) }
@@ -213,27 +233,33 @@ class OfflineDownloadManager(context: Context) {
 
     fun cancelOrDelete(downloadId: String) {
         activeJobs.remove(downloadId)?.cancel()
-        val entry = getEntry(downloadId)
-        if (entry != null && entry.localPath.isNotBlank()) {
-            runCatching { File(entry.localPath).delete() }
+        synchronized(stateLock) {
+            val entry = getEntry(downloadId)
+            if (entry != null && entry.localPath.isNotBlank()) {
+                runCatching { File(entry.localPath).delete() }
+            }
+            val next = _downloads.value.filterNot { it.downloadId == downloadId }
+            _downloads.value = next
+            saveIndex(next)
         }
-        val next = _downloads.value.filterNot { it.downloadId == downloadId }
-        _downloads.value = next
-        saveIndex(next)
     }
 
     private fun upsert(entry: OfflineDownloadEntry) {
-        val next = listOf(entry) + _downloads.value.filterNot { it.downloadId == entry.downloadId }
-        _downloads.value = next
-        saveIndex(next)
+        synchronized(stateLock) {
+            val next = listOf(entry) + _downloads.value.filterNot { it.downloadId == entry.downloadId }
+            _downloads.value = next
+            saveIndex(next)
+        }
     }
 
     private fun updateProgress(downloadId: String, pct: Int, bytes: Long, localPath: String) {
-        val next = _downloads.value.map {
-            if (it.downloadId == downloadId) it.copy(progressPercent = pct, totalBytes = bytes, localPath = localPath)
-            else it
+        synchronized(stateLock) {
+            val next = _downloads.value.map {
+                if (it.downloadId == downloadId) it.copy(progressPercent = pct, totalBytes = bytes, localPath = localPath)
+                else it
+            }
+            _downloads.value = next
         }
-        _downloads.value = next
     }
 
     private fun updateStatus(
@@ -243,19 +269,21 @@ class OfflineDownloadManager(context: Context) {
         localPath: String? = null,
         error: String = ""
     ) {
-        val next = _downloads.value.map {
-            if (it.downloadId == downloadId) {
-                it.copy(
-                    status = status,
-                    progressPercent = if (status == DownloadStatus.COMPLETED) 100 else it.progressPercent,
-                    totalBytes = totalBytes ?: it.totalBytes,
-                    localPath = localPath ?: it.localPath,
-                    error = error
-                )
-            } else it
+        synchronized(stateLock) {
+            val next = _downloads.value.map {
+                if (it.downloadId == downloadId) {
+                    it.copy(
+                        status = status,
+                        progressPercent = if (status == DownloadStatus.COMPLETED) 100 else it.progressPercent,
+                        totalBytes = totalBytes ?: it.totalBytes,
+                        localPath = localPath ?: it.localPath,
+                        error = error
+                    )
+                } else it
+            }
+            _downloads.value = next
+            saveIndex(next)
         }
-        _downloads.value = next
-        saveIndex(next)
     }
 
     @Synchronized

@@ -1,6 +1,7 @@
 package com.xupertv.androidtv.ui.screens
 
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,23 +18,29 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChildCare
@@ -71,11 +78,17 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xupertv.androidtv.R
 import com.xupertv.androidtv.data.profile.ProfileStore
 import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.ui.theme.LocalDeviceUiMode
 import com.xupertv.androidtv.ui.theme.XuperColors
 
 private fun Modifier.onSelectKey(action: () -> Unit): Modifier =
@@ -95,9 +108,16 @@ private fun Modifier.onSelectKey(action: () -> Unit): Modifier =
         }
     }
 
+private enum class PinChallengePurpose {
+    SELECT,
+    EDIT
+}
+
 @Composable
 fun ProfilePickerScreen(
     profiles: List<UserProfile>,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     onSelectProfile: (UserProfile) -> Unit,
     onCreateProfile: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
     onEditProfile: (profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit = { _, _, _, _, _, _ -> },
@@ -107,6 +127,7 @@ fun ProfilePickerScreen(
     var manageMode by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<UserProfile?>(null) }
     var pinChallengeProfile by remember { mutableStateOf<UserProfile?>(null) }
+    var pinPurpose by remember { mutableStateOf<PinChallengePurpose?>(null) }
     var focusedAccent by remember(profiles) {
         mutableStateOf(profiles.firstOrNull()?.let { Color(it.colorHex) } ?: XuperColors.GoldPrimary)
     }
@@ -116,10 +137,37 @@ fun ProfilePickerScreen(
         label = "profileAmbient"
     )
     val firstProfileFocus = remember { FocusRequester() }
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val uiMode = LocalDeviceUiMode.current
+    val isPhone = uiMode.isPhone
+    val isCompactPhone = uiMode.isCompactPhone
+    val tileSize = when {
+        isCompactPhone -> 108.dp
+        isPhone -> 124.dp
+        else -> 148.dp
+    }
 
-    LaunchedEffect(showCreateDialog, pinChallengeProfile, profiles.size) {
-        if (!showCreateDialog && pinChallengeProfile == null) {
+    BackHandler(enabled = pinChallengeProfile != null || showCreateDialog || editingProfile != null || manageMode) {
+        when {
+            pinChallengeProfile != null -> {
+                pinChallengeProfile = null
+                pinPurpose = null
+            }
+            showCreateDialog -> {
+                showCreateDialog = false
+                onClearError()
+            }
+            editingProfile != null -> {
+                editingProfile = null
+                onClearError()
+            }
+            manageMode -> {
+                manageMode = false
+            }
+        }
+    }
+
+    LaunchedEffect(showCreateDialog, editingProfile, pinChallengeProfile, profiles.size) {
+        if (!showCreateDialog && editingProfile == null && pinChallengeProfile == null) {
             try {
                 firstProfileFocus.requestFocus()
             } catch (_: Exception) {}
@@ -140,14 +188,14 @@ fun ProfilePickerScreen(
                     radius = 950f
                 )
             )
-            .then(if (isCompact) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+            .then(if (isPhone) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
     ) {
         // Top Cinema Header: Brand + Colombia Clock
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = if (isCompact) 18.dp else 42.dp, vertical = if (isCompact) 14.dp else 26.dp),
+                .padding(horizontal = if (isPhone) 18.dp else 42.dp, vertical = if (isPhone) 12.dp else 26.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -158,11 +206,11 @@ fun ProfilePickerScreen(
                 Image(
                     painter = painterResource(id = R.drawable.death_tv_logo),
                     contentDescription = "DEATH TV",
-                    modifier = Modifier.size(if (isCompact) 30.dp else 38.dp)
+                    modifier = Modifier.size(if (isPhone) 30.dp else 38.dp)
                 )
-                Text("DEATH", color = XuperColors.TextPrimary, fontSize = if (isCompact) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                Text("TV", color = XuperColors.GoldPrimary, fontSize = if (isCompact) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
-                if (!isCompact) {
+                Text("DEATH", color = XuperColors.TextPrimary, fontSize = if (isPhone) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                Text("TV", color = XuperColors.GoldPrimary, fontSize = if (isPhone) 18.sp else 22.sp, fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                if (!isPhone) {
                     Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
@@ -178,28 +226,51 @@ fun ProfilePickerScreen(
         }
 
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(
+                    top = if (isPhone) 64.dp else 84.dp,
+                    bottom = if (isPhone) 16.dp else 56.dp
+                ),
             contentAlignment = Alignment.Center
         ) {
             when {
                 pinChallengeProfile != null -> {
                     val target = pinChallengeProfile!!
-                    PinEntryPanel(
+                    val purpose = pinPurpose ?: PinChallengePurpose.SELECT
+                    ProfilePinEntryPanel(
                         profile = target,
-                        onCancel = { pinChallengeProfile = null },
+                        onCancel = {
+                            pinChallengeProfile = null
+                            pinPurpose = null
+                        },
                         onUnlocked = {
                             pinChallengeProfile = null
-                            onSelectProfile(target)
+                            pinPurpose = null
+                            if (purpose == PinChallengePurpose.EDIT) {
+                                onClearError()
+                                editingProfile = target
+                            } else {
+                                onSelectProfile(target)
+                            }
                         }
                     )
                 }
                 showCreateDialog -> {
-                    CreateProfilePanel(
+                    ProfileEditorPanel(
                         initial = null,
+                        existingNames = profiles.map { it.name },
                         canDelete = false,
-                        onCancel = { showCreateDialog = false },
+                        externalError = errorMessage,
+                        onClearError = onClearError,
+                        onCancel = {
+                            onClearError()
+                            showCreateDialog = false
+                        },
                         onDelete = {},
                         onConfirm = { name, color, isKids, pin, style ->
+                            onClearError()
                             onCreateProfile(name, color, isKids, pin, style)
                             showCreateDialog = false
                         }
@@ -207,16 +278,24 @@ fun ProfilePickerScreen(
                 }
                 editingProfile != null -> {
                     val target = editingProfile!!
-                    CreateProfilePanel(
+                    ProfileEditorPanel(
                         initial = target,
+                        existingNames = profiles.filter { it.id != target.id }.map { it.name },
                         canDelete = profiles.size > 1,
-                        onCancel = { editingProfile = null },
+                        externalError = errorMessage,
+                        onClearError = onClearError,
+                        onCancel = {
+                            onClearError()
+                            editingProfile = null
+                        },
                         onDelete = {
+                            onClearError()
                             onDeleteProfile(target.id)
                             editingProfile = null
                             manageMode = false
                         },
                         onConfirm = { name, color, isKids, pin, style ->
+                            onClearError()
                             onEditProfile(target.id, name, color, isKids, pin, style)
                             editingProfile = null
                             manageMode = false
@@ -227,14 +306,18 @@ fun ProfilePickerScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 36.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = if (isPhone) 18.dp else 36.dp, vertical = 12.dp)
                     ) {
                         Text(
                             text = if (manageMode) "Administrar perfiles" else "¿Quién está viendo ahora?",
                             color = XuperColors.TextPrimary,
-                            fontSize = 36.sp,
+                            fontSize = if (isPhone) 24.sp else 36.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.5).sp
+                            letterSpacing = (-0.5).sp,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -244,27 +327,37 @@ fun ProfilePickerScreen(
                                 "Selecciona tu perfil para cargar tu historial, Mi Lista, canales favoritos y tema"
                             },
                             color = XuperColors.TextSecondary,
-                            fontSize = 14.sp
+                            fontSize = if (isPhone) 13.sp else 14.sp,
+                            textAlign = TextAlign.Center
                         )
 
-                        Spacer(Modifier.height(26.dp))
+                        Spacer(Modifier.height(if (isPhone) 18.dp else 26.dp))
 
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isPhone) 16.dp else 28.dp),
                             verticalAlignment = Alignment.Top,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
                         ) {
                             itemsIndexed(profiles, key = { _, p -> p.id }) { idx, profile ->
                                 ProfileAvatarTile(
                                     profile = profile,
-                                    isPrimary = idx == 0,
+                                    isPrimary = profile.id == "main_profile",
                                     manageMode = manageMode,
+                                    tileSize = tileSize,
+                                    alwaysShowSubtitle = isPhone,
                                     modifier = if (idx == 0) Modifier.focusRequester(firstProfileFocus) else Modifier,
                                     onFocused = { focusedAccent = Color(profile.colorHex) },
                                     onClick = {
                                         if (manageMode) {
-                                            editingProfile = profile
+                                            if (profile.pin.length == 4) {
+                                                pinPurpose = PinChallengePurpose.EDIT
+                                                pinChallengeProfile = profile
+                                            } else {
+                                                onClearError()
+                                                editingProfile = profile
+                                            }
                                         } else if (profile.pin.length == 4) {
+                                            pinPurpose = PinChallengePurpose.SELECT
                                             pinChallengeProfile = profile
                                         } else {
                                             onSelectProfile(profile)
@@ -275,8 +368,13 @@ fun ProfilePickerScreen(
                             if (!manageMode) {
                                 item(key = "add_profile") {
                                     AddProfileTile(
+                                        tileSize = tileSize,
+                                        alwaysShowSubtitle = isPhone,
                                         onFocused = { focusedAccent = Color(0xFF475569) },
-                                        onClick = { showCreateDialog = true }
+                                        onClick = {
+                                            onClearError()
+                                            showCreateDialog = true
+                                        }
                                     )
                                 }
                             }
@@ -301,7 +399,7 @@ fun ProfilePickerScreen(
         }
 
         // Bottom TV Remote Navigation Hint
-        if (!showCreateDialog && pinChallengeProfile == null) {
+        if (uiMode.isTv && !showCreateDialog && editingProfile == null && pinChallengeProfile == null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -321,13 +419,21 @@ fun ProfilePickerScreen(
 }
 
 @Composable
-private fun PinEntryPanel(
+internal fun ProfilePinEntryPanel(
     profile: UserProfile,
     onCancel: () -> Unit,
     onUnlocked: () -> Unit
 ) {
-    var entered by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
+    val uiMode = LocalDeviceUiMode.current
+    var entered by remember(profile.id) { mutableStateOf("") }
+    var wrong by remember(profile.id) { mutableStateOf(false) }
+    val firstKeyFocus = remember { FocusRequester() }
+
+    LaunchedEffect(profile.id) {
+        runCatching { firstKeyFocus.requestFocus() }
+    }
+
+    BackHandler(onBack = onCancel)
 
     fun pushDigit(d: String) {
         wrong = false
@@ -350,12 +456,20 @@ private fun PinEntryPanel(
         modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 420.dp)
     ) {
         Column(
-            modifier = Modifier.padding(28.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(if (uiMode.isPhone) 20.dp else 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Icon(Icons.Default.Lock, contentDescription = null, tint = XuperColors.GoldPrimary, modifier = Modifier.size(34.dp))
-            Text("PIN de ${profile.name}", color = XuperColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "PIN de ${profile.name}",
+                color = XuperColors.TextPrimary,
+                fontSize = if (uiMode.isPhone) 19.sp else 22.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 repeat(4) { idx ->
                     val filled = idx < entered.length
@@ -374,11 +488,12 @@ private fun PinEntryPanel(
             if (wrong) {
                 Text("PIN incorrecto, intenta de nuevo", color = Color(0xFFF87171), fontSize = 13.sp)
             }
+            val keyWidth = if (uiMode.isPhone) 76.dp else 86.dp
             val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("⌫", "0", "Salir"))
             rows.forEach { r ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     r.forEach { key ->
-                        Button(
+                        TvFocusButton(
                             onClick = {
                                 when (key) {
                                     "⌫" -> entered = entered.dropLast(1)
@@ -386,10 +501,14 @@ private fun PinEntryPanel(
                                     else -> pushDigit(key)
                                 }
                             },
-                            modifier = Modifier.width(86.dp).height(44.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
+                            modifier = Modifier
+                                .width(keyWidth)
+                                .height(44.dp)
+                                .then(if (key == "1") Modifier.focusRequester(firstKeyFocus) else Modifier),
+                            containerColor = XuperColors.SurfaceElevated,
+                            contentPadding = PaddingValues(0.dp)
                         ) {
-                            Text(key, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(key, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -403,6 +522,8 @@ private fun ProfileAvatarTile(
     profile: UserProfile,
     isPrimary: Boolean = false,
     manageMode: Boolean = false,
+    tileSize: Dp = 148.dp,
+    alwaysShowSubtitle: Boolean = false,
     modifier: Modifier = Modifier,
     onFocused: () -> Unit = {},
     onClick: () -> Unit
@@ -440,7 +561,7 @@ private fun ProfileAvatarTile(
     ) {
         Box(
             modifier = Modifier
-                .size(148.dp)
+                .size(tileSize)
                 .shadow(
                     elevation = if (focused) 24.dp else 6.dp,
                     shape = RoundedCornerShape(24.dp),
@@ -468,7 +589,7 @@ private fun ProfileAvatarTile(
             )
 
             // Netflix-style expressive minimalist avatar face
-            Canvas(modifier = Modifier.size(92.dp)) {
+            Canvas(modifier = Modifier.size(tileSize * 0.62f)) {
                 val w = size.width
                 val h = size.height
                 val eyeRadius = w * 0.085f
@@ -536,18 +657,24 @@ private fun ProfileAvatarTile(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         Text(
             text = profile.name,
-            color = if (focused) Color.White else XuperColors.TextSecondary,
-            fontSize = 19.sp,
-            fontWeight = if (focused) FontWeight.ExtraBold else FontWeight.SemiBold
+            color = if (focused || alwaysShowSubtitle) Color.White else XuperColors.TextSecondary,
+            fontSize = if (tileSize < 130.dp) 15.sp else 19.sp,
+            fontWeight = if (focused) FontWeight.ExtraBold else FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = subtitle,
-            color = if (focused) avatarColor else Color.Transparent,
+            color = when {
+                focused -> avatarColor
+                alwaysShowSubtitle -> avatarColor.copy(alpha = 0.85f)
+                else -> Color.Transparent
+            },
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
@@ -556,6 +683,8 @@ private fun ProfileAvatarTile(
 
 @Composable
 private fun AddProfileTile(
+    tileSize: Dp = 148.dp,
+    alwaysShowSubtitle: Boolean = false,
     onFocused: () -> Unit = {},
     onClick: () -> Unit
 ) {
@@ -579,7 +708,7 @@ private fun AddProfileTile(
     ) {
         Box(
             modifier = Modifier
-                .size(148.dp)
+                .size(tileSize)
                 .clip(RoundedCornerShape(24.dp))
                 .background(if (focused) Color(0xFF23232D) else Color(0xAA16161D))
                 .border(
@@ -591,7 +720,7 @@ private fun AddProfileTile(
         ) {
             Box(
                 modifier = Modifier
-                    .size(62.dp)
+                    .size(if (tileSize < 130.dp) 48.dp else 62.dp)
                     .clip(CircleShape)
                     .background(if (focused) XuperColors.GoldPrimary else Color(0x22FFFFFF)),
                 contentAlignment = Alignment.Center
@@ -600,35 +729,44 @@ private fun AddProfileTile(
                     imageVector = Icons.Default.Add,
                     contentDescription = "Nuevo perfil",
                     tint = Color.White,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(if (tileSize < 130.dp) 26.dp else 34.dp)
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = "Nuevo perfil",
-            color = if (focused) Color.White else XuperColors.TextSecondary,
-            fontSize = 18.sp,
+            color = if (focused || alwaysShowSubtitle) Color.White else XuperColors.TextSecondary,
+            fontSize = if (tileSize < 130.dp) 15.sp else 18.sp,
             fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = "Crear cuenta",
-            color = if (focused) XuperColors.GoldHighlight else Color.Transparent,
+            color = when {
+                focused -> XuperColors.GoldHighlight
+                alwaysShowSubtitle -> XuperColors.GoldHighlight.copy(alpha = 0.85f)
+                else -> Color.Transparent
+            },
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CreateProfilePanel(
+internal fun ProfileEditorPanel(
     initial: UserProfile?,
+    existingNames: List<String> = emptyList(),
     canDelete: Boolean,
+    externalError: String? = null,
+    onClearError: () -> Unit = {},
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onConfirm: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit
 ) {
+    val uiMode = LocalDeviceUiMode.current
     var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
     var pin by remember(initial?.id) { mutableStateOf(initial?.pin.orEmpty()) }
     var colorIndex by remember(initial?.id) {
@@ -642,6 +780,53 @@ private fun CreateProfilePanel(
         )
     }
     var isKids by remember(initial?.id) { mutableStateOf(initial?.isKids ?: false) }
+    var validationError by remember(initial?.id) { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by remember(initial?.id) { mutableStateOf(false) }
+    val nameFocusRequester = remember { FocusRequester() }
+    val cancelDeleteFocus = remember { FocusRequester() }
+
+    LaunchedEffect(initial?.id, showDeleteConfirm) {
+        runCatching {
+            if (showDeleteConfirm) cancelDeleteFocus.requestFocus() else nameFocusRequester.requestFocus()
+        }
+    }
+
+    BackHandler {
+        if (showDeleteConfirm) {
+            showDeleteConfirm = false
+        } else {
+            onCancel()
+        }
+    }
+
+    fun submit() {
+        val clean = name.trim().take(18).trim()
+        when {
+            clean.isBlank() -> {
+                validationError = "El nombre del perfil no puede estar vacío"
+            }
+            existingNames.any { it.equals(clean, ignoreCase = true) } -> {
+                validationError = "Ya existe un perfil con ese nombre"
+            }
+            pin.isNotEmpty() && pin.length != 4 -> {
+                validationError = "El PIN debe tener 4 dígitos (o déjalo vacío)"
+            }
+            else -> {
+                validationError = null
+                onClearError()
+                onConfirm(
+                    clean,
+                    ProfileStore.AVATAR_COLORS[colorIndex],
+                    isKids,
+                    pin,
+                    ProfileStore.AVATAR_STYLES[styleIndex].first
+                )
+            }
+        }
+    }
+
+    val displayedError = validationError ?: externalError
+    val isPinError = validationError?.contains("PIN") == true
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -650,128 +835,212 @@ private fun CreateProfilePanel(
         modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 540.dp)
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(if (uiMode.isPhone) 18.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = if (initial != null) "Editar perfil" else "Crear nuevo perfil",
                 color = XuperColors.TextPrimary,
-                fontSize = 22.sp,
+                fontSize = if (uiMode.isPhone) 20.sp else 22.sp,
                 fontWeight = FontWeight.Bold
             )
 
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("Nombre del perfil", color = XuperColors.TextMuted) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = XuperColors.TextPrimary,
-                    unfocusedTextColor = XuperColors.TextPrimary,
-                    focusedBorderColor = XuperColors.GoldPrimary,
-                    unfocusedBorderColor = XuperColors.BorderSubtle
+            if (showDeleteConfirm && initial != null) {
+                Text(
+                    text = "¿Eliminar el perfil \"${initial.name}\"? Se perderán su historial, Mi Lista y temas guardados.",
+                    color = XuperColors.TextWarm,
+                    fontSize = 14.sp
                 )
-            )
-
-            OutlinedTextField(
-                value = pin,
-                onValueChange = { pin = it.filter { c -> c.isDigit() }.take(4) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("PIN parental opcional (4 dígitos)", color = XuperColors.TextMuted) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = XuperColors.TextPrimary,
-                    unfocusedTextColor = XuperColors.TextPrimary,
-                    focusedBorderColor = XuperColors.GoldPrimary,
-                    unfocusedBorderColor = XuperColors.BorderSubtle
-                )
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ProfileStore.AVATAR_COLORS.forEachIndexed { idx, hex ->
-                    val selected = idx == colorIndex
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color(hex))
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) Color.White else Color.Transparent,
-                                shape = CircleShape
-                            )
-                            .onSelectKey { colorIndex = idx }
-                            .clickable { colorIndex = idx }
-                    )
+                val compactButtonPadding = if (uiMode.isCompactPhone) {
+                    PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                } else {
+                    ButtonDefaults.ContentPadding
                 }
-            }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(ProfileStore.AVATAR_STYLES) { idx, (_, label) ->
-                    val sel = idx == styleIndex
-                    Button(
-                        onClick = { styleIndex = idx },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            Surface(
-                onClick = { isKids = !isKids },
-                modifier = Modifier.onSelectKey { isKids = !isKids },
-                shape = RoundedCornerShape(10.dp),
-                color = if (isKids) XuperColors.GoldBadgeBg else XuperColors.SurfaceElevated,
-                border = BorderStroke(1.dp, if (isKids) XuperColors.GoldPrimary else XuperColors.BorderSubtle)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.ChildCare, contentDescription = null, tint = Color.White)
+                    TvFocusButton(
+                        onClick = { showDeleteConfirm = false },
+                        modifier = Modifier.focusRequester(cancelDeleteFocus),
+                        containerColor = XuperColors.SurfaceElevated,
+                        contentPadding = compactButtonPadding
+                    ) { Text("Cancelar", color = Color.White) }
+                    TvFocusButton(
+                        onClick = onDelete,
+                        containerColor = Color(0xFF991B1B),
+                        contentPadding = compactButtonPadding
+                    ) { Text("Confirmar", color = Color.White, fontWeight = FontWeight.Bold) }
+                }
+            } else {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it.take(24)
+                        validationError = null
+                        onClearError()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(nameFocusRequester),
+                    singleLine = true,
+                    isError = displayedError != null && !isPinError,
+                    placeholder = { Text("Nombre del perfil", color = XuperColors.TextMuted) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = XuperColors.TextPrimary,
+                        unfocusedTextColor = XuperColors.TextPrimary,
+                        focusedBorderColor = XuperColors.GoldPrimary,
+                        unfocusedBorderColor = XuperColors.BorderSubtle
+                    )
+                )
+
+                if (!displayedError.isNullOrBlank()) {
                     Text(
-                        text = if (isKids) "Modo Infantil: ACTIVADO" else "Modo Infantil: Desactivado",
-                        color = Color.White,
-                        fontSize = 13.sp,
+                        text = displayedError,
+                        color = Color(0xFFF87171),
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
-            ) {
-                if (canDelete) {
-                    Button(
-                        onClick = onDelete,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))
-                    ) { Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold) }
-                }
-                Button(
-                    onClick = onCancel,
-                    colors = ButtonDefaults.buttonColors(containerColor = XuperColors.SurfaceElevated)
-                ) { Text("Cancelar", color = Color.White) }
-
-                Button(
-                    onClick = {
-                        onConfirm(
-                            name,
-                            ProfileStore.AVATAR_COLORS[colorIndex],
-                            isKids,
-                            pin,
-                            ProfileStore.AVATAR_STYLES[styleIndex].first
-                        )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        pin = it.filter { c -> c.isDigit() }.take(4)
+                        validationError = null
+                        onClearError()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = XuperColors.GoldPrimary)
-                ) { Text(if (initial != null) "Guardar" else "Crear perfil", color = Color.White, fontWeight = FontWeight.Bold) }
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = isPinError,
+                    placeholder = { Text("PIN parental opcional (4 dígitos)", color = XuperColors.TextMuted) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = XuperColors.TextPrimary,
+                        unfocusedTextColor = XuperColors.TextPrimary,
+                        focusedBorderColor = XuperColors.GoldPrimary,
+                        unfocusedBorderColor = XuperColors.BorderSubtle
+                    )
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProfileStore.AVATAR_COLORS.forEachIndexed { idx, hex ->
+                        val selected = idx == colorIndex
+                        val swatchInteraction = remember { MutableInteractionSource() }
+                        val swatchFocused by swatchInteraction.collectIsFocusedAsState()
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .scale(if (swatchFocused) 1.12f else 1f)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (swatchFocused) 2.5.dp else 0.dp,
+                                    color = if (swatchFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onSelectKey { colorIndex = idx }
+                                .clickable(interactionSource = swatchInteraction, indication = null) { colorIndex = idx },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) Color.White else Color(0x44FFFFFF),
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(ProfileStore.AVATAR_STYLES) { idx, (_, label) ->
+                        val sel = idx == styleIndex
+                        TvFocusButton(
+                            onClick = { styleIndex = idx },
+                            containerColor = if (sel) XuperColors.GoldPrimary else XuperColors.SurfaceElevated,
+                            selected = sel,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { isKids = !isKids },
+                    modifier = Modifier.onSelectKey { isKids = !isKids },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isKids) XuperColors.GoldBadgeBg else XuperColors.SurfaceElevated,
+                    border = BorderStroke(1.dp, if (isKids) XuperColors.GoldPrimary else XuperColors.BorderSubtle)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.ChildCare, contentDescription = null, tint = Color.White)
+                        Text(
+                            text = if (isKids) "Modo Infantil: ACTIVADO" else "Modo Infantil: Desactivado",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (!canDelete && initial != null) {
+                    Text(
+                        text = "Debe existir al menos un perfil.",
+                        color = XuperColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+
+                val actionButtonPadding = if (uiMode.isCompactPhone) {
+                    PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                } else {
+                    ButtonDefaults.ContentPadding
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (canDelete && initial != null) {
+                        TvFocusButton(
+                            onClick = { showDeleteConfirm = true },
+                            containerColor = Color(0xFF7F1D1D),
+                            contentPadding = actionButtonPadding
+                        ) { Text("Eliminar", color = Color.White, fontWeight = FontWeight.Bold) }
+                    }
+                    TvFocusButton(
+                        onClick = onCancel,
+                        containerColor = XuperColors.SurfaceElevated,
+                        contentPadding = actionButtonPadding
+                    ) { Text("Cancelar", color = Color.White) }
+
+                    TvFocusButton(
+                        onClick = { submit() },
+                        containerColor = XuperColors.GoldPrimary,
+                        contentPadding = actionButtonPadding
+                    ) { Text(if (initial != null) "Guardar" else "Crear perfil", color = Color.White, fontWeight = FontWeight.Bold) }
+                }
             }
         }
     }

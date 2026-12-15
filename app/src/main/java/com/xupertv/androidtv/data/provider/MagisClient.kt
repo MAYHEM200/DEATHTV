@@ -25,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class MagisClient(private val context: Context) {
 
@@ -83,19 +84,21 @@ class MagisClient(private val context: Context) {
     }
 
     private data class SessionState(
-        var ready: Boolean = false,
-        var sn: String = "",
-        var snToken: String = "",
-        var userId: String = "",
-        var userToken: String = "",
-        var updatedAt: Long = 0L
+        val ready: Boolean = false,
+        val sn: String = "",
+        val snToken: String = "",
+        val userId: String = "",
+        val userToken: String = "",
+        val updatedAt: Long = 0L
     )
 
-    private val session = SessionState()
+    @Volatile
+    private var session = SessionState()
     private val sessionMutex = Mutex()
     private val random = SecureRandom()
+    @Volatile
     private var preferredHostIndex = 0
-    private val deadSeeds = HashSet<String>()
+    private val deadSeeds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private fun randomHex(len: Int): String {
         val bytes = ByteArray((len + 1) / 2)
@@ -134,13 +137,14 @@ class MagisClient(private val context: Context) {
         includeBaseFields: Boolean = true
     ): JSONObject = withContext(Dispatchers.IO) {
         // Match magis.js call(): baseFields + flattened deviceDict + payload keys at top-level
+        val snap = session
         val bodyObj = JSONObject()
         if (includeBaseFields) {
             bodyObj.put("portalCode", "masnew")
-            bodyObj.put("userId", session.userId)
-            bodyObj.put("userToken", session.userToken)
+            bodyObj.put("userId", snap.userId)
+            bodyObj.put("userToken", snap.userToken)
         }
-        putDeviceDictFields(bodyObj, session.sn)
+        putDeviceDictFields(bodyObj, snap.sn)
         val keys = payload.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -152,7 +156,8 @@ class MagisClient(private val context: Context) {
         val clientMeta = MagisCrypto.md5Hex(traceUuid + MagisCrypto.CLIENT_META_SALT)
 
         var lastError: Exception? = null
-        val orderedHosts = (0 until HOSTS.size).map { HOSTS[(preferredHostIndex + it) % HOSTS.size] }
+        val baseHostIndex = preferredHostIndex
+        val orderedHosts = (0 until HOSTS.size).map { HOSTS[(baseHostIndex + it) % HOSTS.size] }
 
         for ((idx, host) in orderedHosts.withIndex()) {
             for (scheme in listOf("https", "http")) {
@@ -182,7 +187,7 @@ class MagisClient(private val context: Context) {
                             val msg = outer.optString("errorMessage", returnCode)
                             throw PortalException(returnCode, msg)
                         }
-                        preferredHostIndex = (preferredHostIndex + idx) % HOSTS.size
+                        preferredHostIndex = (baseHostIndex + idx) % HOSTS.size
                         val dataHex = outer.optString("data", "")
                         if (dataHex.isBlank()) return@withContext JSONObject()
                         val decrypted = MagisCrypto.decryptBlob(dataHex)
@@ -206,7 +211,8 @@ class MagisClient(private val context: Context) {
 
     suspend fun ensureSession(force: Boolean = false) = sessionMutex.withLock {
         val now = System.currentTimeMillis()
-        if (!force && session.ready && (now - session.updatedAt) < 5 * 60 * 60 * 1000L) {
+        val cur = session
+        if (!force && cur.ready && (now - cur.updatedAt) < 5 * 60 * 60 * 1000L) {
             return@withLock
         }
 
@@ -240,8 +246,7 @@ class MagisClient(private val context: Context) {
                 val sn = snRes.optString("sn", "").ifBlank {
                     MagisCrypto.md5Hex(snToken + MagisCrypto.SN_SALT)
                 }
-                session.sn = sn
-                session.snToken = snToken
+                session = session.copy(sn = sn, snToken = snToken)
                 val activePayload = JSONObject().apply {
                     put("snToken", snToken)
                     put("authVersion", "")
@@ -258,10 +263,12 @@ class MagisClient(private val context: Context) {
                 val uid = activeRes.optString("userId", "")
                 val tok = activeRes.optString("userToken", "")
                 if (uid.isNotBlank() && tok.isNotBlank()) {
-                    session.userId = uid
-                    session.userToken = tok
-                    session.ready = true
-                    session.updatedAt = now
+                    session = session.copy(
+                        userId = uid,
+                        userToken = tok,
+                        ready = true,
+                        updatedAt = now
+                    )
                     return@withLock
                 }
             }
@@ -271,13 +278,13 @@ class MagisClient(private val context: Context) {
 
         // 2. Fallback: shared account login
         if (trySharedLogin()) {
-            session.updatedAt = now
+            session = session.copy(updatedAt = now)
             return@withLock
         }
 
         // 3. Fallback: seeds pool (remote + bundled assets/seeds-fallback.json)
         if (tryRescueSeed()) {
-            session.updatedAt = now
+            session = session.copy(updatedAt = now)
             return@withLock
         }
 
@@ -303,10 +310,13 @@ class MagisClient(private val context: Context) {
             val uid = res.optString("userId", "")
             val tok = res.optString("userToken", "")
             if (uid.isNotBlank() && tok.isNotBlank()) {
-                if (session.sn.isBlank()) session.sn = randomHex(32)
-                session.userId = uid
-                session.userToken = tok
-                session.ready = true
+                val curSn = session.sn.ifBlank { randomHex(32) }
+                session = session.copy(
+                    sn = curSn,
+                    userId = uid,
+                    userToken = tok,
+                    ready = true
+                )
                 true
             } else {
                 false
@@ -375,10 +385,12 @@ class MagisClient(private val context: Context) {
         if (sn.isBlank() || uid.isBlank() || tok.isBlank()) return false
         val id = "$sn|${tok.takeLast(6)}"
         if (deadSeeds.contains(id)) return false
-        session.sn = sn
-        session.userId = uid
-        session.userToken = tok
-        session.ready = true
+        session = session.copy(
+            sn = sn,
+            userId = uid,
+            userToken = tok,
+            ready = true
+        )
         return true
     }
 
@@ -394,7 +406,8 @@ class MagisClient(private val context: Context) {
                 msg.contains("token", ignoreCase = true) ||
                 msg.contains("未登录")
             if (shouldRefresh) {
-                deadSeeds.add("${session.sn}|${session.userToken.takeLast(6)}")
+                val snap = session
+                deadSeeds.add("${snap.sn}|${snap.userToken.takeLast(6)}")
                 ensureSession(true)
                 postEncrypted(endpoint, payload, includeBaseFields = true)
             } else {

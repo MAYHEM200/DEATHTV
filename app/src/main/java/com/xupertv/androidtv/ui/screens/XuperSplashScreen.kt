@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xupertv.androidtv.R
+import com.xupertv.androidtv.ui.theme.LocalDeviceUiMode
 import com.xupertv.androidtv.ui.theme.XuperColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,6 +102,11 @@ fun XuperSplashScreen(
                 )
         )
 
+        val deviceUi = LocalDeviceUiMode.current
+        val logoSize = if (deviceUi.isCompactPhone) 108.dp else 128.dp
+        val titleSize = if (deviceUi.isCompactPhone) 38.sp else 46.sp
+        val barWidthDp = if (deviceUi.isCompactPhone) 200f else 240f
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
@@ -110,7 +116,7 @@ fun XuperSplashScreen(
                 contentDescription = "DEATH TV",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(128.dp)
+                    .size(logoSize)
                     .scale(logoScale.value)
                     .alpha(logoAlpha.value)
             )
@@ -126,7 +132,7 @@ fun XuperSplashScreen(
                 Text(
                     text = "DEATH",
                     color = XuperColors.TextPrimary,
-                    fontSize = 46.sp,
+                    fontSize = titleSize,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 6.sp
                 )
@@ -134,7 +140,7 @@ fun XuperSplashScreen(
                 Text(
                     text = "TV",
                     color = XuperColors.GoldPrimary,
-                    fontSize = 46.sp,
+                    fontSize = titleSize,
                     fontWeight = FontWeight.Black,
                     letterSpacing = 4.sp
                 )
@@ -145,9 +151,9 @@ fun XuperSplashScreen(
             Text(
                 text = "CINEMA  •  SERIES  •  LIVE TV",
                 color = XuperColors.TextSecondary,
-                fontSize = 13.sp,
+                fontSize = if (deviceUi.isCompactPhone) 11.sp else 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 4.sp,
+                letterSpacing = if (deviceUi.isCompactPhone) 3.sp else 4.sp,
                 modifier = Modifier.alpha(subtitleAlpha.value)
             )
 
@@ -155,7 +161,7 @@ fun XuperSplashScreen(
 
             Box(
                 modifier = Modifier
-                    .width(240.dp)
+                    .width(barWidthDp.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color(0x28FFFFFF))
@@ -163,7 +169,7 @@ fun XuperSplashScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .width((240f * barProgress.value).dp)
+                        .width((barWidthDp * barProgress.value).dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(

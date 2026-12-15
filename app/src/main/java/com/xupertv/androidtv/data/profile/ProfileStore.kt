@@ -73,10 +73,19 @@ data class CloudSyncConfig(
     val lastSyncedAt: Long = 0L
 )
 
-class ProfileStore(context: Context) {
+class ProfileStore(
+    private val storageFile: File,
+    private val externalBackupDir: File? = null
+) {
 
-    private val appContext = context.applicationContext
-    private val file = File(appContext.filesDir, "death_tv_profiles_v1.json")
+    private var appContext: Context? = null
+
+    constructor(context: Context) : this(
+        storageFile = File(context.applicationContext.filesDir, "death_tv_profiles_v1.json"),
+        externalBackupDir = context.applicationContext.getExternalFilesDir(null)
+    ) {
+        appContext = context.applicationContext
+    }
 
     companion object {
         val AVATAR_COLORS = listOf(
@@ -98,7 +107,7 @@ class ProfileStore(context: Context) {
         )
 
         private fun defaultProfiles(): List<UserProfile> = listOf(
-            UserProfile("death_main", "Death", 0xFFE50914L, isKids = false, pin = "", avatarStyle = "CROWN"),
+            UserProfile("main_profile", "Principal", 0xFFE50914L, isKids = false, pin = "", avatarStyle = "CROWN"),
             UserProfile("guest", "Invitado", 0xFF2563EBL, isKids = false, pin = "", avatarStyle = "COOL"),
             UserProfile("kids", "Kids", 0xFF10B981L, isKids = true, pin = "", avatarStyle = "STAR")
         )
@@ -107,9 +116,9 @@ class ProfileStore(context: Context) {
     private var rootJson: JSONObject = loadOrInit()
 
     private fun loadOrInit(): JSONObject {
-        if (file.exists()) {
+        if (storageFile.exists()) {
             try {
-                val parsed = JSONObject(file.readText(Charsets.UTF_8))
+                val parsed = JSONObject(storageFile.readText(Charsets.UTF_8))
                 if (parsed.optJSONArray("profiles")?.length() ?: 0 > 0) {
                     return parsed
                 }
@@ -127,7 +136,23 @@ class ProfileStore(context: Context) {
     @Synchronized
     private fun save(obj: JSONObject = rootJson) {
         try {
-            file.writeText(obj.toString(), Charsets.UTF_8)
+            val parent = storageFile.parentFile
+            parent?.mkdirs()
+            val payload = obj.toString()
+            val tmpFile = File(parent, "${storageFile.name}.tmp")
+            tmpFile.writeText(payload, Charsets.UTF_8)
+            if (storageFile.exists()) {
+                if (!tmpFile.renameTo(storageFile)) {
+                    storageFile.delete()
+                    if (!tmpFile.renameTo(storageFile)) {
+                        storageFile.writeText(payload, Charsets.UTF_8)
+                        tmpFile.delete()
+                    }
+                }
+            } else if (!tmpFile.renameTo(storageFile)) {
+                storageFile.writeText(payload, Charsets.UTF_8)
+                tmpFile.delete()
+            }
         } catch (_: Exception) {}
     }
 
@@ -159,7 +184,11 @@ class ProfileStore(context: Context) {
         pin: String = "",
         avatarStyle: String = "CLASSIC"
     ): UserProfile {
-        val cleanName = name.trim().ifBlank { "Usuario" }.take(18)
+        val cleanName = name.trim().take(18).trim()
+        require(cleanName.isNotBlank()) { "El nombre del perfil no puede estar vacío" }
+        require(getProfiles().none { it.name.equals(cleanName, ignoreCase = true) }) {
+            "Ya existe un perfil con ese nombre"
+        }
         val cleanPin = pin.filter { it.isDigit() }.take(4)
         val profile = UserProfile(
             id = "p_${UUID.randomUUID().toString().take(8)}",
@@ -184,9 +213,15 @@ class ProfileStore(context: Context) {
         pin: String,
         avatarStyle: String
     ): List<UserProfile> {
-        val cleanName = name.trim().ifBlank { "Usuario" }.take(18)
+        val cleanName = name.trim().take(18).trim()
+        require(cleanName.isNotBlank()) { "El nombre del perfil no puede estar vacío" }
+        val current = getProfiles()
+        require(current.any { it.id == profileId }) { "Perfil no encontrado" }
+        require(current.none { it.id != profileId && it.name.equals(cleanName, ignoreCase = true) }) {
+            "Ya existe un perfil con ese nombre"
+        }
         val cleanPin = pin.filter { it.isDigit() }.take(4)
-        val updated = getProfiles().map {
+        val updated = current.map {
             if (it.id == profileId) {
                 it.copy(
                     name = cleanName,
@@ -218,16 +253,21 @@ class ProfileStore(context: Context) {
     }
 
     @Synchronized
-    fun deleteProfile(profileId: String): List<UserProfile> {
+    fun canDeleteProfile(profileId: String): Boolean {
         val current = getProfiles()
-        if (current.size <= 1) return current
-        val filtered = current.filter { it.id != profileId }
+        return current.size > 1 && current.any { it.id == profileId }
+    }
+
+    @Synchronized
+    fun deleteProfile(profileId: String): Boolean {
+        if (!canDeleteProfile(profileId)) return false
+        val filtered = getProfiles().filter { it.id != profileId }
         val arr = JSONArray()
         filtered.forEach { arr.put(profileToJson(it)) }
         rootJson.put("profiles", arr)
         rootJson.optJSONObject("data")?.remove(profileId)
         save()
-        return filtered
+        return true
     }
 
     @Synchronized
@@ -499,29 +539,40 @@ class ProfileStore(context: Context) {
         val remote = JSONObject(rawJson)
         val remoteProfiles = remote.optJSONArray("profiles") ?: return 0
         val localProfiles = getProfiles().associateBy { it.id }.toMutableMap()
+        val existingNamesLower = localProfiles.values.map { it.name.trim().lowercase() }.toMutableSet()
+        var profilesChanged = false
+        val touchedProfileIds = mutableSetOf<String>()
         for (i in 0 until remoteProfiles.length()) {
             val po = remoteProfiles.optJSONObject(i) ?: continue
-            val id = po.optString("id", "")
-            if (id.isNotBlank() && !localProfiles.containsKey(id)) {
-                localProfiles[id] = UserProfile(
-                    id = id,
-                    name = po.optString("name", "Perfil"),
-                    colorHex = po.optLong("colorHex", AVATAR_COLORS.first()),
-                    isKids = po.optBoolean("isKids", false),
-                    pin = po.optString("pin", ""),
-                    avatarStyle = po.optString("avatarStyle", "CLASSIC")
-                )
-            }
+            val id = po.optString("id", "").trim()
+            if (id.isBlank() || localProfiles.containsKey(id)) continue
+            val cleanName = po.optString("name", "").trim().take(18).trim()
+            if (cleanName.isBlank()) continue
+            if (!existingNamesLower.add(cleanName.lowercase())) continue
+            val cleanPin = po.optString("pin", "").filter { it.isDigit() }.take(4)
+            localProfiles[id] = UserProfile(
+                id = id,
+                name = cleanName,
+                colorHex = po.optLong("colorHex", AVATAR_COLORS.first()),
+                isKids = po.optBoolean("isKids", false),
+                pin = if (cleanPin.length == 4) cleanPin else "",
+                avatarStyle = po.optString("avatarStyle", "CLASSIC")
+            )
+            profilesChanged = true
+            touchedProfileIds.add(id)
         }
-        val pArr = JSONArray()
-        localProfiles.values.forEach { pArr.put(profileToJson(it)) }
-        rootJson.put("profiles", pArr)
+        if (profilesChanged) {
+            val pArr = JSONArray()
+            localProfiles.values.forEach { pArr.put(profileToJson(it)) }
+            rootJson.put("profiles", pArr)
+        }
 
         val remoteDataRoot = remote.optJSONObject("data") ?: JSONObject()
         val rKeys = remoteDataRoot.keys()
-        var mergedCount = 0
+        var mergedDataCount = 0
         while (rKeys.hasNext()) {
             val pid = rKeys.next()
+            if (!localProfiles.containsKey(pid)) continue
             val remoteObj = remoteDataRoot.optJSONObject(pid) ?: continue
             val localData = getProfileData(pid)
 
@@ -598,19 +649,107 @@ class ProfileStore(context: Context) {
                 }
             }
 
+            // Merge favoriteChannels (union by channelCode)
+            val mergedFavChannels = localData.favoriteChannels.associateBy { it.channelCode }.toMutableMap()
+            val rcArr = remoteObj.optJSONArray("favoriteChannels")
+            if (rcArr != null) {
+                for (i in 0 until rcArr.length()) {
+                    val co = rcArr.optJSONObject(i) ?: continue
+                    val code = co.optString("channelCode", "")
+                    if (code.isBlank()) continue
+                    mergedFavChannels.putIfAbsent(
+                        code,
+                        LiveChannel(
+                            channelCode = code,
+                            channelNumber = co.optInt("channelNumber", i + 1),
+                            name = co.optString("name", "Canal"),
+                            logoUrl = co.optString("logoUrl", ""),
+                            streamUrl = co.optString("streamUrl", ""),
+                            categoryName = co.optString("categoryName", "Favoritos")
+                        )
+                    )
+                }
+            }
+
+            // Merge customM3uSources (union by url)
+            val mergedM3uSources = localData.customM3uSources.toMutableList()
+            val seenM3uUrls = mergedM3uSources.mapTo(mutableSetOf()) { it.url }
+            val rmArr = remoteObj.optJSONArray("customM3uSources")
+            if (rmArr != null) {
+                for (i in 0 until rmArr.length()) {
+                    val mo = rmArr.optJSONObject(i) ?: continue
+                    val url = mo.optString("url", "")
+                    if (url.isNotBlank() && seenM3uUrls.add(url)) {
+                        mergedM3uSources.add(
+                            CustomM3uSource(
+                                id = mo.optString("id", "m3u_$i"),
+                                name = mo.optString("name", "Lista M3U"),
+                                url = url
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Merge recentSearches
+            val remoteSearches = mutableListOf<String>()
+            val rsArr = remoteObj.optJSONArray("recentSearches")
+            if (rsArr != null) {
+                for (i in 0 until rsArr.length()) {
+                    val s = rsArr.optString(i, "")
+                    if (s.isNotBlank()) remoteSearches.add(s)
+                }
+            }
+            val mergedSearches = (localData.recentSearches + remoteSearches)
+                .distinctBy { it.lowercase() }
+                .take(10)
+
+            // Merge preferences (adopt remote non-default values when local is still at default)
+            val remoteTheme = remoteObj.optString("themePresetId", "").takeIf { it.isNotBlank() }
+            val mergedTheme = if (localData.themePresetId == "CRIMSON" && remoteTheme != null) remoteTheme else localData.themePresetId
+            val remoteSubSize = remoteObj.optString("subtitleSize", "").takeIf { it.isNotBlank() }
+            val mergedSubSize = if (localData.subtitleSize == "MEDIUM" && remoteSubSize != null) remoteSubSize else localData.subtitleSize
+            val remoteSubColor = remoteObj.optString("subtitleColor", "").takeIf { it.isNotBlank() }
+            val mergedSubColor = if (localData.subtitleColor == "WHITE" && remoteSubColor != null) remoteSubColor else localData.subtitleColor
+            val remoteAudioLang = remoteObj.optString("preferredAudioLang", "").takeIf { it.isNotBlank() }
+            val mergedAudioLang = if (localData.preferredAudioLang == "es" && remoteAudioLang != null) remoteAudioLang else localData.preferredAudioLang
+            val mergedUiSounds = if (remoteObj.has("uiSoundsEnabled") && localData.uiSoundsEnabled) {
+                remoteObj.optBoolean("uiSoundsEnabled", true)
+            } else {
+                localData.uiSoundsEnabled
+            }
+            val mergedHeroAutoPreview = if (remoteObj.has("heroAutoPreview") && localData.heroAutoPreview) {
+                remoteObj.optBoolean("heroAutoPreview", true)
+            } else {
+                localData.heroAutoPreview
+            }
+
             saveProfileData(
                 pid,
                 localData.copy(
-                    history = mergedHistoryMap.values.sortedByDescending { it.updatedAt }.take(50),
+                    history = mergedHistoryMap.values.sortedByDescending { it.updatedAt }.take(30),
                     favorites = mergedFavs.values.toList(),
+                    favoriteChannels = mergedFavChannels.values.toList(),
+                    recentSearches = mergedSearches,
+                    customM3uSources = mergedM3uSources,
+                    uiSoundsEnabled = mergedUiSounds,
+                    themePresetId = mergedTheme,
                     watchedEpisodes = mergedWatched,
                     episodeProgress = mergedEpProg,
-                    ratings = mergedRatings
+                    ratings = mergedRatings,
+                    heroAutoPreview = mergedHeroAutoPreview,
+                    subtitleSize = mergedSubSize,
+                    subtitleColor = mergedSubColor,
+                    preferredAudioLang = mergedAudioLang
                 )
             )
-            mergedCount++
+            mergedDataCount++
+            touchedProfileIds.add(pid)
         }
-        return mergedCount
+        if (profilesChanged && mergedDataCount == 0) {
+            save()
+        }
+        return touchedProfileIds.size
     }
 
     @Synchronized
@@ -685,9 +824,13 @@ class ProfileStore(context: Context) {
     }
 
     @Synchronized
-    fun clearHistory(profileId: String): ProfileData {
+    fun clearHistory(profileId: String, clearEpisodeProgress: Boolean = true): ProfileData {
         val current = getProfileData(profileId)
-        val next = current.copy(history = emptyList())
+        val next = current.copy(
+            history = emptyList(),
+            episodeProgress = if (clearEpisodeProgress) emptyMap() else current.episodeProgress,
+            watchedEpisodes = if (clearEpisodeProgress) emptySet() else current.watchedEpisodes
+        )
         saveProfileData(profileId, next)
         return next
     }
@@ -800,12 +943,15 @@ class ProfileStore(context: Context) {
     @Synchronized
     fun exportBackup(): String {
         val jsonText = rootJson.toString(2)
-        val targets = listOfNotNull(
+        val downloadsDir = if (appContext != null) {
             try {
-                File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "DEATH-TV-backup.json")
-            } catch (_: Exception) { null },
-            appContext.getExternalFilesDir(null)?.let { File(it, "DEATH-TV-backup.json") },
-            File(appContext.filesDir, "DEATH-TV-backup.json")
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            } catch (_: Exception) { null }
+        } else null
+        val targets = listOfNotNull(
+            downloadsDir?.let { File(it, "xuper-tv-backup.json") },
+            externalBackupDir?.let { File(it, "xuper-tv-backup.json") },
+            storageFile.parentFile?.let { File(it, "xuper-tv-backup.json") }
         )
         for (target in targets) {
             try {
@@ -819,15 +965,19 @@ class ProfileStore(context: Context) {
 
     @Synchronized
     fun importBackup(): String {
-        val candidates = listOfNotNull(
+        val downloadsDir = if (appContext != null) {
             try {
-                File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "DEATH-TV-backup.json")
-            } catch (_: Exception) { null },
-            appContext.getExternalFilesDir(null)?.let { File(it, "DEATH-TV-backup.json") },
-            File(appContext.filesDir, "DEATH-TV-backup.json")
-        )
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            } catch (_: Exception) { null }
+        } else null
+        val fileNames = listOf("xuper-tv-backup.json", "DEATH-TV-backup.json")
+        val candidates = buildList {
+            downloadsDir?.let { dir -> fileNames.forEach { add(File(dir, it)) } }
+            externalBackupDir?.let { dir -> fileNames.forEach { add(File(dir, it)) } }
+            storageFile.parentFile?.let { dir -> fileNames.forEach { add(File(dir, it)) } }
+        }
         val found = candidates.firstOrNull { it.exists() && it.length() > 10L }
-            ?: throw Exception("No se encontró DEATH-TV-backup.json en Descargas")
+            ?: throw Exception("No se encontró respaldo xuper-tv-backup.json en Descargas")
         val parsed = JSONObject(found.readText(Charsets.UTF_8))
         val profiles = parsed.optJSONArray("profiles")
         if (profiles == null || profiles.length() == 0) {

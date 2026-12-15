@@ -1,5 +1,6 @@
 package com.xupertv.androidtv.ui.screens
 
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -14,7 +15,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +28,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,7 +58,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -73,6 +83,7 @@ import com.xupertv.androidtv.R
 import com.xupertv.androidtv.data.model.MediaItem as CatalogMediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.network.XuperHttpClient
+import com.xupertv.androidtv.ui.theme.LocalDeviceUiMode
 import com.xupertv.androidtv.ui.theme.XuperColors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -103,13 +114,17 @@ fun LiveColombiaClock(modifier: Modifier = Modifier) {
             text = timeText,
             color = XuperColors.TextPrimary,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
         )
         Text(
             text = "COL",
             color = XuperColors.GoldPrimary,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Black
+            fontWeight = FontWeight.Black,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -162,13 +177,25 @@ fun FloatingPipLivePlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val deviceUi = LocalDeviceUiMode.current
+    val pipWidth = when {
+        deviceUi.isCompactPhone -> 188.dp
+        deviceUi.isPhone -> 216.dp
+        else -> 276.dp
+    }
+    val pipHeight = when {
+        deviceUi.isCompactPhone -> 114.dp
+        deviceUi.isPhone -> 128.dp
+        else -> 166.dp
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Black,
         border = BorderStroke(2.dp, XuperColors.GoldPrimary),
         modifier = modifier
-            .width(276.dp)
-            .height(166.dp)
+            .width(pipWidth)
+            .height(pipHeight)
             .shadow(18.dp, RoundedCornerShape(14.dp))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -208,19 +235,55 @@ fun FloatingPipLivePlayer(
                         modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val expandInteraction = remember { MutableInteractionSource() }
+                        val expandFocused by expandInteraction.collectIsFocusedAsState()
                         Surface(
                             onClick = onExpand,
-                            shape = RoundedCornerShape(6.dp),
-                            color = XuperColors.GoldPrimary
+                            interactionSource = expandInteraction,
+                            shape = RoundedCornerShape(8.dp),
+                            color = XuperColors.GoldPrimary,
+                            border = if (expandFocused) BorderStroke(2.dp, XuperColors.FocusWhite) else null,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown &&
+                                        (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
+                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                                    ) {
+                                        onExpand()
+                                        true
+                                    } else false
+                                }
                         ) {
-                            Icon(Icons.Default.Fullscreen, contentDescription = "Expandir", tint = Color.White, modifier = Modifier.padding(4.dp).size(16.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Fullscreen, contentDescription = "Expandir", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
                         }
+                        val closeInteraction = remember { MutableInteractionSource() }
+                        val closeFocused by closeInteraction.collectIsFocusedAsState()
                         Surface(
                             onClick = onClose,
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0xAA17171D)
+                            interactionSource = closeInteraction,
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xCC17171D),
+                            border = if (closeFocused) BorderStroke(2.dp, XuperColors.FocusWhite) else BorderStroke(1.dp, Color(0x44FFFFFF)),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown &&
+                                        (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
+                                            ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                                    ) {
+                                        onClose()
+                                        true
+                                    } else false
+                                }
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White, modifier = Modifier.padding(4.dp).size(16.dp))
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -256,10 +319,17 @@ fun CinemaScreensaverOverlay(
 
     val current = validItems.getOrNull(idx)
 
+    val deviceUi = LocalDeviceUiMode.current
+    val dismissInteraction = remember { MutableInteractionSource() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onDismiss() })
+            }
+            .clickable(interactionSource = dismissInteraction, indication = null) { onDismiss() }
             .focusRequester(focusReq)
             .focusable()
             .onPreviewKeyEvent {
@@ -283,27 +353,68 @@ fun CinemaScreensaverOverlay(
                 .background(Brush.verticalGradient(listOf(Color(0x44000000), Color(0x88000000), Color(0xF0060608))))
         )
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(44.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
+        if (deviceUi.isPhone) {
+            LiveColombiaClock(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(20.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Image(painter = painterResource(id = R.drawable.death_tv_logo), contentDescription = null, modifier = Modifier.size(34.dp))
-                    Text("DEATH TV", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    Image(painter = painterResource(id = R.drawable.death_tv_logo), contentDescription = null, modifier = Modifier.size(30.dp))
+                    Text("DEATH TV", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
                 }
                 if (current != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(current.title, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = current.title,
+                        color = Color.White,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Spacer(Modifier.height(4.dp))
-                Text("Presiona cualquier tecla para continuar", color = XuperColors.TextSecondary, fontSize = 14.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("Toca la pantalla para continuar", color = XuperColors.TextSecondary, fontSize = 13.sp)
             }
-            LiveColombiaClock()
+        } else {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(44.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Image(painter = painterResource(id = R.drawable.death_tv_logo), contentDescription = null, modifier = Modifier.size(34.dp))
+                        Text("DEATH TV", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+                    }
+                    if (current != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = current.title,
+                            color = Color.White,
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Toca la pantalla o presiona cualquier tecla para continuar", color = XuperColors.TextSecondary, fontSize = 14.sp)
+                }
+                LiveColombiaClock()
+            }
         }
     }
 }

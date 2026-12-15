@@ -89,10 +89,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.xupertv.androidtv.LocalSystemPipState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,6 +127,7 @@ import com.xupertv.androidtv.data.network.XuperHttpClient
 import com.xupertv.androidtv.data.profile.EpisodeProgress
 import com.xupertv.androidtv.ui.theme.XuperColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class SelectableTrack(
     val label: String,
@@ -162,9 +168,33 @@ fun TvPlayerScreen(
     onBack: (positionMs: Long, durationMs: Long) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val systemPip = LocalSystemPipState.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val activity = remember(context) { context as? Activity }
     val isTvDevice = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     var forcePortrait by remember { mutableStateOf(false) }
+
+    // Register player as active for automatic Android Picture-in-Picture on Home/app switch
+    DisposableEffect(systemPip) {
+        systemPip.setPlayerActive(true)
+        onDispose { systemPip.setPlayerActive(false) }
+    }
+
+    // Hide status bar & 3-button navigation bar in fullscreen player (Immersive Sticky) and restore on exit
+    DisposableEffect(activity, isTvDevice) {
+        if (!isTvDevice && activity != null) {
+            val ctrl = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+            ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        onDispose {
+            if (!isTvDevice && activity != null) {
+                val ctrl = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+                ctrl.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     // On phones: enter fullscreen landscape during video playback and restore auto-orientation on exit
     DisposableEffect(activity, isTvDevice, forcePortrait) {
@@ -283,12 +313,23 @@ fun TvPlayerScreen(
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var showXRayPanel by remember { mutableStateOf(false) }
     var showJamChat by remember { mutableStateOf(false) }
+    var showMoreSettings by remember { mutableStateOf(false) }
     var floatingJamBanner by remember { mutableStateOf<String?>(null) }
     var lastSeenJamMsgId by remember { mutableStateOf("") }
     var nextEpPrefetched by remember(stream.url) { mutableStateOf(false) }
 
+    val closeAllDrawers: () -> Unit = {
+        showEpisodesDrawer = false
+        showXRayPanel = false
+        showJamChat = false
+        showChannelDrawer = false
+        showTracksPanel = false
+        showMoreSettings = false
+    }
+
     BackHandler {
         when {
+            showMoreSettings -> showMoreSettings = false
             showJamChat -> showJamChat = false
             showEpisodesDrawer -> showEpisodesDrawer = false
             showXRayPanel -> showXRayPanel = false
@@ -464,13 +505,13 @@ fun TvPlayerScreen(
         }
     }
 
-    // Pause immediately when leaving the app (Home / app switch), resume when returning
+    // Pause when leaving the app, EXCEPT when entering Android Picture-in-Picture mode
     val lifecycleOwner = LocalLifecycleOwner.current
     var wasPlayingBeforeBackground by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                Lifecycle.Event.ON_PAUSE -> {
                     if (!stream.isLive) {
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val dur = exoPlayer.duration.takeIf { it > 0L } ?: lastKnownDurationMs
@@ -478,7 +519,16 @@ fun TvPlayerScreen(
                             onSaveProgress?.invoke(pos, dur)
                         }
                     }
-                    if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                    val inPip = (activity?.isInPictureInPictureMode == true) || systemPip.isInPipMode
+                    if (!inPip && (exoPlayer.isPlaying || exoPlayer.playWhenReady)) {
+                        wasPlayingBeforeBackground = true
+                        exoPlayer.playWhenReady = false
+                        exoPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val inPip = (activity?.isInPictureInPictureMode == true) || systemPip.isInPipMode
+                    if (!inPip && (exoPlayer.isPlaying || exoPlayer.playWhenReady)) {
                         wasPlayingBeforeBackground = true
                         exoPlayer.playWhenReady = false
                         exoPlayer.pause()
@@ -548,8 +598,15 @@ fun TvPlayerScreen(
         }
     }
 
-    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, showEpisodesDrawer, showXRayPanel, showJamChat, overlayInteractionTick) {
-        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel && !showEpisodesDrawer && !showXRayPanel && !showJamChat) {
+    LaunchedEffect(systemPip.isInPipMode) {
+        if (systemPip.isInPipMode) {
+            showOverlay = false
+            closeAllDrawers()
+        }
+    }
+
+    LaunchedEffect(showOverlay, isPlaying, showChannelDrawer, showTracksPanel, showEpisodesDrawer, showXRayPanel, showJamChat, showMoreSettings, overlayInteractionTick) {
+        if (showOverlay && isPlaying && errorMessage == null && !showChannelDrawer && !showTracksPanel && !showEpisodesDrawer && !showXRayPanel && !showJamChat && !showMoreSettings) {
             delay(5500L)
             showOverlay = false
         }
@@ -1102,41 +1159,29 @@ fun TvPlayerScreen(
                                 overlayInteractionTick++
                             }
                         }
-                        item(key = "ctrl_speed") {
-                            PlayerHudChip("${speeds[speedIndex]}x") {
-                                speedIndex = (speedIndex + 1) % speeds.size
-                                exoPlayer.setPlaybackSpeed(speeds[speedIndex])
-                                overlayInteractionTick++
-                            }
-                        }
                         if (episodes.size > 1 && onSelectEpisode != null) {
                             item(key = "ctrl_episodes") {
                                 PlayerHudChip("Episodios (${episodes.size})", Icons.Default.List) {
-                                    showEpisodesDrawer = !showEpisodesDrawer
-                                    showXRayPanel = false
-                                    showTracksPanel = false
+                                    val next = !showEpisodesDrawer
+                                    closeAllDrawers()
+                                    showEpisodesDrawer = next
                                     overlayInteractionTick++
                                 }
                             }
                         }
-                        if (castInfo.isNotBlank() || synopsisInfo.isNotBlank()) {
-                            item(key = "ctrl_xray") {
-                                PlayerHudChip("X-Ray") {
-                                    showXRayPanel = !showXRayPanel
-                                    showEpisodesDrawer = false
-                                    showTracksPanel = false
-                                    showJamChat = false
-                                    overlayInteractionTick++
+                        if (onPlayNextEpisode != null) {
+                            item(key = "ctrl_next") {
+                                PlayerHudChip("Siguiente", Icons.Default.SkipNext) {
+                                    onPlayNextEpisode()
                                 }
                             }
                         }
                         if (jamRoom != null && onJamSendChat != null) {
                             item(key = "ctrl_jam_chat") {
                                 PlayerHudChip("💬 Chat (${jamRoom.memberCount})") {
-                                    showJamChat = !showJamChat
-                                    showEpisodesDrawer = false
-                                    showXRayPanel = false
-                                    showTracksPanel = false
+                                    val next = !showJamChat
+                                    closeAllDrawers()
+                                    showJamChat = next
                                     overlayInteractionTick++
                                 }
                             }
@@ -1152,24 +1197,13 @@ fun TvPlayerScreen(
                                     overlayInteractionTick++
                                 }
                             }
-                            item(key = "ctrl_jam_wow") {
-                                PlayerHudChip("😱") {
-                                    onJamSendChat("😱", true)
-                                    overlayInteractionTick++
-                                }
-                            }
-                            item(key = "ctrl_jam_heart") {
-                                PlayerHudChip("❤️") {
-                                    onJamSendChat("❤️", true)
-                                    overlayInteractionTick++
-                                }
-                            }
                         }
                     } else if (liveChannels.isNotEmpty()) {
                         item(key = "ctrl_channels") {
                             PlayerHudChip("Canales", Icons.Default.List) {
-                                showChannelDrawer = !showChannelDrawer
-                                showTracksPanel = false
+                                val next = !showChannelDrawer
+                                closeAllDrawers()
+                                showChannelDrawer = next
                                 overlayInteractionTick++
                             }
                         }
@@ -1189,77 +1223,23 @@ fun TvPlayerScreen(
                         }
                     }
 
-                    item(key = "ctrl_resize") {
-                        PlayerHudChip(resizeModes[resizeModeIndex].first, Icons.Default.AspectRatio) {
-                            resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size
-                            overlayInteractionTick++
-                        }
-                    }
-
                     if (audioTracks.isNotEmpty() || textTracks.isNotEmpty()) {
                         item(key = "ctrl_tracks") {
                             PlayerHudChip("Audio / CC", Icons.Default.ClosedCaption) {
-                                showTracksPanel = !showTracksPanel
-                                showChannelDrawer = false
+                                val next = !showTracksPanel
+                                closeAllDrawers()
+                                showTracksPanel = next
                                 overlayInteractionTick++
                             }
                         }
                     }
 
-                    if (candidateUrls.size > 1) {
-                        item(key = "ctrl_server") {
-                            PlayerHudChip("SRV ${urlIndex + 1}/${candidateUrls.size}", Icons.Default.SwapHoriz) {
-                                urlIndex = (urlIndex + 1) % candidateUrls.size
-                                loadCandidate(urlIndex)
-                                overlayInteractionTick++
-                            }
-                        }
-                    }
-
-                    item(key = "ctrl_sleep") {
-                        val minsLabel = if (sleepRemainingSec > 0) "${(sleepRemainingSec + 59) / 60}m" else "Apagado"
-                        PlayerHudChip(minsLabel, Icons.Default.Timer) {
-                            sleepOptionIndex = (sleepOptionIndex + 1) % sleepOptions.size
-                            sleepRemainingSec = sleepOptions[sleepOptionIndex] * 60
+                    item(key = "ctrl_more_settings") {
+                        PlayerHudChip("⚙ Ajustes") {
+                            val next = !showMoreSettings
+                            closeAllDrawers()
+                            showMoreSettings = next
                             overlayInteractionTick++
-                        }
-                    }
-
-                    item(key = "ctrl_vol_down") {
-                        PlayerHudChip("Vol -", Icons.Default.VolumeDown) {
-                            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                            overlayInteractionTick++
-                        }
-                    }
-
-                    item(key = "ctrl_vol_up") {
-                        PlayerHudChip("Vol +", Icons.Default.VolumeUp) {
-                            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                            overlayInteractionTick++
-                        }
-                    }
-
-                    item(key = "ctrl_lock") {
-                        PlayerHudChip("Bloquear", Icons.Default.Lock) {
-                            controlsLocked = true
-                            showOverlay = false
-                        }
-                    }
-
-                    if (!isTvDevice) {
-                        item(key = "ctrl_rotate") {
-                            PlayerHudChip(if (forcePortrait) "Horizontal" else "Vertical", Icons.Default.AspectRatio) {
-                                forcePortrait = !forcePortrait
-                                overlayInteractionTick++
-                            }
-                        }
-                    }
-
-                    if (!stream.isLive && onPlayNextEpisode != null) {
-                        item(key = "ctrl_next") {
-                            PlayerHudChip("Siguiente", Icons.Default.SkipNext) {
-                                onPlayNextEpisode()
-                            }
                         }
                     }
                 }
@@ -1419,7 +1399,54 @@ fun TvPlayerScreen(
                     )
                     PlayerHudChip("Cerrar") { showEpisodesDrawer = false }
                 }
+                val epListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                var epJumpInput by remember { mutableStateOf("") }
+                val currentEpIndex = remember(episodes, currentEpisodeId) {
+                    episodes.indexOfFirst { it.contentId == currentEpisodeId }.coerceAtLeast(0)
+                }
+                LaunchedEffect(showEpisodesDrawer, currentEpIndex) {
+                    if (showEpisodesDrawer) epListState.scrollToItem((currentEpIndex - 1).coerceAtLeast(0))
+                }
+                if (episodes.size > 12) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = epJumpInput,
+                            onValueChange = { epJumpInput = it.filter { c -> c.isDigit() }.take(4) },
+                            singleLine = true,
+                            placeholder = { Text("Ir a ep #", color = XuperColors.TextMuted, fontSize = 11.sp) },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Go
+                            ),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
+                                val n = epJumpInput.toIntOrNull()
+                                val idx = if (n != null) episodes.indexOfFirst { it.number == n } else -1
+                                if (idx >= 0) scope.launch { epListState.animateScrollToItem(idx) }
+                            }),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = XuperColors.GoldPrimary,
+                                unfocusedBorderColor = XuperColors.BorderSubtle
+                            )
+                        )
+                        PlayerHudChip("Ir") {
+                            val n = epJumpInput.toIntOrNull()
+                            val idx = if (n != null) episodes.indexOfFirst { it.number == n } else -1
+                            if (idx >= 0) scope.launch { epListState.animateScrollToItem(idx) }
+                        }
+                        PlayerHudChip("Actual") {
+                            scope.launch { epListState.animateScrollToItem(currentEpIndex) }
+                        }
+                    }
+                }
                 LazyColumn(
+                    state = epListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -1542,33 +1569,44 @@ fun TvPlayerScreen(
             }
         }
 
-        // Jam Room Live Badge (always visible subtly when in a Jam room so friends can see the code)
-        if (jamRoom != null) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xCC0A0A0F),
-                border = BorderStroke(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 18.dp, end = 22.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        // Jam Room Live Badge (only shown when controls overlay is visible; tap to copy code!)
+        AnimatedVisibility(
+            visible = jamRoom != null && showOverlay && !systemPip.isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 18.dp, end = 22.dp)
+        ) {
+            if (jamRoom != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xCC0A0A0F),
+                    border = BorderStroke(1.dp, XuperColors.GoldPrimary.copy(alpha = 0.7f)),
+                    modifier = Modifier.clickable {
+                        clipboardManager.setText(AnnotatedString(jamRoom.code))
+                        floatingJamBanner = "✓ Código ${jamRoom.code} copiado"
+                        overlayInteractionTick++
+                    }
                 ) {
-                    Text(
-                        text = "🎉 JAM: ${jamRoom.code}",
-                        color = XuperColors.GoldHighlight,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Text(
-                        text = "👥 ${jamRoom.memberCount} • ${if (jamRoom.isHost) "HOST" else "SYNC"}",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🎉 JAM: ${jamRoom.code} 📋",
+                            color = XuperColors.GoldHighlight,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = "👥 ${jamRoom.memberCount} • ${if (jamRoom.isHost) "HOST" else "SYNC"}",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1619,11 +1657,20 @@ fun TvPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("🎉 Chat Jam • ${jamRoom?.code.orEmpty()}", color = XuperColors.GoldHighlight, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("🎉 Chat Jam • ${jamRoom?.code.orEmpty()}", color = XuperColors.GoldHighlight, fontSize = 15.sp, fontWeight = FontWeight.Black)
                         Text("👥 ${jamRoom?.memberCount ?: 1} viendo juntos", color = XuperColors.TextSecondary, fontSize = 11.sp)
                     }
-                    PlayerHudChip("Cerrar") { showJamChat = false }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PlayerHudChip("📋") {
+                            val code = jamRoom?.code.orEmpty()
+                            if (code.isNotBlank()) {
+                                clipboardManager.setText(AnnotatedString(code))
+                                floatingJamBanner = "✓ Código $code copiado"
+                            }
+                        }
+                        PlayerHudChip("Cerrar") { showJamChat = false }
+                    }
                 }
 
                 // Messages list
@@ -1684,7 +1731,7 @@ fun TvPlayerScreen(
             }
         }
 
-        // Audio / Subtitles Track Selector Panel
+        // Audio / Subtitles Track Selector Panel (scrollable & opaque so nothing cuts off or bleeds through)
         AnimatedVisibility(
             visible = showTracksPanel,
             enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
@@ -1693,71 +1740,249 @@ fun TvPlayerScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .width(320.dp)
+                    .width(if (isTvDevice) 340.dp else 284.dp)
                     .fillMaxHeight()
-                    .background(Color(0xEE0B0B0E))
+                    .background(Color(0xF50B0B10))
                     .border(1.dp, XuperColors.BorderSubtle)
-                    .padding(20.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Audio y Subtítulos", color = XuperColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                if (audioTracks.isNotEmpty()) {
-                    Text("Pistas de Audio", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    audioTracks.forEachIndexed { idx, t ->
-                        PlayerHudChip(
-                            label = if (t.isSelected) "✓ ${t.label}" else t.label,
-                            modifier = if (idx == 0) Modifier.focusRequester(tracksPanelFocus) else Modifier
-                        ) {
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
-                                .build()
-                            showTracksPanel = false
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Audio y Subtítulos", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    PlayerHudChip("Cerrar") { showTracksPanel = false }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (audioTracks.isNotEmpty()) {
+                        item {
+                            Text("Pistas de Audio", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        items(audioTracks.size) { idx ->
+                            val t = audioTracks[idx]
+                            PlayerHudChip(
+                                label = if (t.isSelected) "✓ ${t.label}" else t.label,
+                                modifier = if (idx == 0) Modifier.fillMaxWidth().focusRequester(tracksPanelFocus) else Modifier.fillMaxWidth()
+                            ) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
+                                    .build()
+                                showTracksPanel = false
+                            }
+                        }
+                    }
+                    if (textTracks.isNotEmpty()) {
+                        item {
+                            Spacer(Modifier.height(4.dp))
+                            Text("Subtítulos (CC)", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        item {
+                            PlayerHudChip(
+                                label = "Desactivar subtítulos",
+                                modifier = if (audioTracks.isEmpty()) Modifier.fillMaxWidth().focusRequester(tracksPanelFocus) else Modifier.fillMaxWidth()
+                            ) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    .build()
+                                showTracksPanel = false
+                            }
+                        }
+                        items(textTracks.size) { idx ->
+                            val t = textTracks[idx]
+                            PlayerHudChip(
+                                label = if (t.isSelected) "✓ ${t.label}" else t.label,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
+                                    .build()
+                                showTracksPanel = false
+                            }
+                        }
+                    }
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Estilo de Subtítulos", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val sizes = listOf("SMALL" to "Pequeño", "MEDIUM" to "Medio", "LARGE" to "Grande")
+                            items(sizes) { (id, lbl) ->
+                                PlayerHudChip(if (localSubSize == id) "✓ $lbl" else lbl) {
+                                    localSubSize = id
+                                    onUpdateSubtitlePrefs?.invoke(id, null, null)
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                PlayerHudChip(if (localSubColor == "WHITE") "✓ Blanco" else "Blanco") {
+                                    localSubColor = "WHITE"
+                                    onUpdateSubtitlePrefs?.invoke(null, "WHITE", null)
+                                }
+                            }
+                            item {
+                                PlayerHudChip(if (localSubColor == "YELLOW") "✓ Amarillo Cine" else "Amarillo Cine") {
+                                    localSubColor = "YELLOW"
+                                    onUpdateSubtitlePrefs?.invoke(null, "YELLOW", null)
+                                }
+                            }
                         }
                     }
                 }
-                if (textTracks.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Subtítulos (CC)", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    PlayerHudChip(
-                        label = "Desactivar subtítulos",
-                        modifier = if (audioTracks.isEmpty()) Modifier.focusRequester(tracksPanelFocus) else Modifier
-                    ) {
-                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                            .buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            .build()
-                        showTracksPanel = false
-                    }
-                    textTracks.forEach { t ->
-                        PlayerHudChip(if (t.isSelected) "✓ ${t.label}" else t.label) {
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.trackIndex))
-                                .build()
-                            showTracksPanel = false
+            }
+        }
+
+        // Scrollable Player Settings Drawer (keeps bottom bar clean on Phone & TV)
+        AnimatedVisibility(
+            visible = showMoreSettings,
+            enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+            exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(if (isTvDevice) 340.dp else 284.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xF50B0B10))
+                    .border(1.dp, XuperColors.BorderSubtle)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("⚙ Ajustes de Video", color = XuperColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    PlayerHudChip("Cerrar") { showMoreSettings = false }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (!stream.isLive) {
+                        item {
+                            PlayerHudChip("Velocidad: ${speeds[speedIndex]}x", modifier = Modifier.fillMaxWidth()) {
+                                speedIndex = (speedIndex + 1) % speeds.size
+                                exoPlayer.setPlaybackSpeed(speeds[speedIndex])
+                                overlayInteractionTick++
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("Estilo de Subtítulos", color = XuperColors.GoldHighlight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("SMALL" to "Pequeño", "MEDIUM" to "Medio", "LARGE" to "Grande").forEach { (id, lbl) ->
-                        PlayerHudChip(if (localSubSize == id) "✓ $lbl" else lbl) {
-                            localSubSize = id
-                            onUpdateSubtitlePrefs?.invoke(id, null, null)
+                    item {
+                        PlayerHudChip("Pantalla: ${resizeModes[resizeModeIndex].first}", Icons.Default.AspectRatio, modifier = Modifier.fillMaxWidth()) {
+                            resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size
+                            overlayInteractionTick++
                         }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlayerHudChip(if (localSubColor == "WHITE") "✓ Blanco" else "Blanco") {
-                        localSubColor = "WHITE"
-                        onUpdateSubtitlePrefs?.invoke(null, "WHITE", null)
+                    if (candidateUrls.size > 1) {
+                        item {
+                            PlayerHudChip("Servidor: ${urlIndex + 1}/${candidateUrls.size}", Icons.Default.SwapHoriz, modifier = Modifier.fillMaxWidth()) {
+                                urlIndex = (urlIndex + 1) % candidateUrls.size
+                                loadCandidate(urlIndex)
+                                showMoreSettings = false
+                            }
+                        }
                     }
-                    PlayerHudChip(if (localSubColor == "YELLOW") "✓ Amarillo Cine" else "Amarillo Cine") {
-                        localSubColor = "YELLOW"
-                        onUpdateSubtitlePrefs?.invoke(null, "YELLOW", null)
+                    if (castInfo.isNotBlank() || synopsisInfo.isNotBlank()) {
+                        item {
+                            PlayerHudChip("X-Ray (Reparto y Sinopsis)", modifier = Modifier.fillMaxWidth()) {
+                                closeAllDrawers()
+                                showXRayPanel = true
+                            }
+                        }
+                    }
+                    item {
+                        val minsLabel = if (sleepRemainingSec > 0) "${(sleepRemainingSec + 59) / 60}m" else "Apagado"
+                        PlayerHudChip("Temporizador: $minsLabel", Icons.Default.Timer, modifier = Modifier.fillMaxWidth()) {
+                            sleepOptionIndex = (sleepOptionIndex + 1) % sleepOptions.size
+                            sleepRemainingSec = sleepOptions[sleepOptionIndex] * 60
+                            overlayInteractionTick++
+                        }
+                    }
+                    if (!isTvDevice) {
+                        item {
+                            PlayerHudChip("🪟 Ventana flotante (PiP)", modifier = Modifier.fillMaxWidth()) {
+                                showMoreSettings = false
+                                showOverlay = false
+                                systemPip.enterPip()
+                            }
+                        }
+                        item {
+                            PlayerHudChip("📡 Transmitir pantalla (Cast)", modifier = Modifier.fillMaxWidth()) {
+                            val opened = runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.isSuccess
+                            if (!opened) floatingJamBanner = "Tu equipo no permite transmitir pantalla desde aquí"
+                            showMoreSettings = false
+                        }
+                        }
+                    }
+                    if (!stream.isLive) {
+                        item {
+                            PlayerHudChip("Abrir en otro reproductor (VLC / MX)", modifier = Modifier.fillMaxWidth()) {
+                                exoPlayer.pause()
+                                val opened = runCatching {
+                                    val view = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                        .setDataAndType(
+                                            Uri.parse(stream.url),
+                                            if (stream.isHls || stream.url.contains(".m3u8", ignoreCase = true)) "application/x-mpegURL" else "video/*"
+                                        )
+                                        .putExtra("title", stream.title)
+                                    context.startActivity(
+                                        android.content.Intent.createChooser(view, "Abrir con...")
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.isSuccess
+                                if (!opened) floatingJamBanner = "No hay otro reproductor instalado"
+                                showMoreSettings = false
+                            }
+                        }
+                    }
+                    item {
+                        PlayerHudChip("Bloquear controles", Icons.Default.Lock, modifier = Modifier.fillMaxWidth()) {
+                            showMoreSettings = false
+                            controlsLocked = true
+                            showOverlay = false
+                        }
+                    }
+                    if (!isTvDevice) {
+                        item {
+                            PlayerHudChip(
+                                label = if (forcePortrait) "Cambiar a Horizontal" else "Cambiar a Vertical",
+                                icon = Icons.Default.AspectRatio,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                forcePortrait = !forcePortrait
+                                showMoreSettings = false
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                PlayerHudChip("Vol -", Icons.Default.VolumeDown, modifier = Modifier.weight(1f)) {
+                                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                                }
+                                PlayerHudChip("Vol +", Icons.Default.VolumeUp, modifier = Modifier.weight(1f)) {
+                                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -34,12 +34,18 @@ import com.xupertv.androidtv.tv.AndroidTvIntegration
 import com.xupertv.androidtv.ui.sound.TvSoundFx
 import com.xupertv.androidtv.ui.theme.AppThemePreset
 import com.xupertv.androidtv.ui.theme.XuperColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 enum class NavTab(val label: String, val rootKey: String) {
     MOVIES("Películas", "movies"),
@@ -163,10 +169,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
 
-    private val catalogCache = HashMap<String, List<CatalogSection>>()
-    private val detailCache = HashMap<String, MediaDetail>()
-    private val streamPrefetchCache = HashMap<String, Pair<Long, ResolvedStream>>()
-    private val liveChannelsCache = HashMap<String, List<LiveChannel>>()
+    private val catalogCache = ConcurrentHashMap<String, List<CatalogSection>>()
+    private val detailCache = ConcurrentHashMap<String, MediaDetail>()
+    private val streamPrefetchCache = ConcurrentHashMap<String, Pair<Long, ResolvedStream>>()
+    private val liveChannelsCache = ConcurrentHashMap<String, List<LiveChannel>>()
+    @Volatile
     private var liveCategoriesCache: List<LiveCategory> = emptyList()
 
     private var catalogJob: Job? = null
@@ -174,7 +181,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var prefetchJob: Job? = null
     private var previewJob: Job? = null
     private var liveJob: Job? = null
+    private var liveCategoriesJob: Job? = null
     private var searchJob: Job? = null
+    private var playbackResolveJob: Job? = null
+
+    private companion object {
+        const val STREAM_PREFETCH_TTL_MS = 180_000L
+    }
+
+    private fun streamCacheKey(source: String, id: String): String =
+        "${source.ifBlank { "magis" }.lowercase()}:$id"
 
     init {
         loadCatalog(NavTab.MOVIES.rootKey)
@@ -240,9 +256,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         performSearch(q)
     }
 
+    fun clearError() {
+        _uiState.update { it.copy(error = null) }
+    }
+
     // --- Profile Management ---
 
     fun selectProfile(profile: UserProfile) {
+        playbackResolveJob?.cancel()
+        detailJob?.cancel()
+        prefetchJob?.cancel()
+        previewJob?.cancel()
+        liveJob?.cancel()
+        liveCategoriesJob?.cancel()
+        searchJob?.cancel()
         val data = profileStore.getProfileData(profile.id)
         TvSoundFx.enabled = data.uiSoundsEnabled
         XuperColors.applyPreset(AppThemePreset.fromId(data.themePresetId))
@@ -253,7 +280,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 profileData = data,
                 activeDetail = null,
                 activePlayback = null,
+                pipPlayback = null,
+                resolvingStream = false,
+                isDetailLoading = false,
+                isJoiningJam = false,
+                heroPreviewStream = null,
+                heroPreviewContentId = null,
                 error = null,
+                jamError = null,
                 settingsStatus = null
             )
         }
@@ -261,36 +295,115 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchProfile() {
+        playbackResolveJob?.cancel()
+        detailJob?.cancel()
+        prefetchJob?.cancel()
+        previewJob?.cancel()
+        liveJob?.cancel()
+        liveCategoriesJob?.cancel()
+        searchJob?.cancel()
+        jamManager.leaveRoom()
         _uiState.update {
             it.copy(
                 activeProfile = null,
+                profileData = ProfileData(),
                 activeDetail = null,
                 activePlayback = null,
+                pipPlayback = null,
+                resolvingStream = false,
+                isDetailLoading = false,
+                isJoiningJam = false,
+                heroPreviewStream = null,
+                heroPreviewContentId = null,
+                error = null,
+                jamError = null,
                 profiles = profileStore.getProfiles()
             )
         }
     }
 
     fun createProfile(name: String, colorHex: Long, isKids: Boolean, pin: String = "", avatarStyle: String = "CLASSIC") {
-        val created = profileStore.createProfile(name, colorHex, isKids, pin, avatarStyle)
-        _uiState.update { it.copy(profiles = profileStore.getProfiles()) }
-        selectProfile(created)
+        try {
+            val created = profileStore.createProfile(name, colorHex, isKids, pin, avatarStyle)
+            _uiState.update { it.copy(profiles = profileStore.getProfiles(), error = null, settingsStatus = null) }
+            selectProfile(created)
+        } catch (e: IllegalArgumentException) {
+            _uiState.update { it.copy(error = e.message, settingsStatus = e.message) }
+        }
     }
 
     fun editProfile(profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) {
-        val updated = profileStore.updateProfile(profileId, name, colorHex, isKids, pin, avatarStyle)
-        val refreshedActive = _uiState.value.activeProfile?.let { cur -> updated.firstOrNull { it.id == cur.id } }
-        _uiState.update { it.copy(profiles = updated, activeProfile = refreshedActive) }
+        try {
+            val prevActive = _uiState.value.activeProfile
+            val updated = profileStore.updateProfile(profileId, name, colorHex, isKids, pin, avatarStyle)
+            val refreshedActive = prevActive?.let { cur -> updated.firstOrNull { it.id == cur.id } }
+            _uiState.update { state ->
+                val nextState = state.copy(
+                    profiles = updated,
+                    activeProfile = refreshedActive,
+                    error = null,
+                    settingsStatus = "Perfil actualizado"
+                )
+                if (prevActive != null && refreshedActive != null &&
+                    prevActive.id == profileId && prevActive.name != refreshedActive.name &&
+                    state.rawSections.isNotEmpty()
+                ) {
+                    nextState.copy(sections = applyCatalogFilters(nextState))
+                } else {
+                    nextState
+                }
+            }
+            if (refreshedActive != null && refreshedActive.id == profileId &&
+                refreshedActive.isKids && _uiState.value.selectedTab != NavTab.KIDS
+            ) {
+                selectTab(NavTab.KIDS)
+            }
+        } catch (e: IllegalArgumentException) {
+            _uiState.update { it.copy(error = e.message, settingsStatus = e.message) }
+        }
     }
 
     fun deleteProfile(profileId: String) {
-        val updated = profileStore.deleteProfile(profileId)
+        val deleted = profileStore.deleteProfile(profileId)
+        if (!deleted) {
+            _uiState.update {
+                it.copy(
+                    profiles = profileStore.getProfiles(),
+                    settingsStatus = "Debe existir al menos un perfil"
+                )
+            }
+            return
+        }
+        val updated = profileStore.getProfiles()
         val curActive = _uiState.value.activeProfile
-        _uiState.update {
-            it.copy(
-                profiles = updated,
-                activeProfile = if (curActive?.id == profileId) null else curActive
-            )
+        if (curActive?.id == profileId) {
+            playbackResolveJob?.cancel()
+            detailJob?.cancel()
+            prefetchJob?.cancel()
+            previewJob?.cancel()
+            liveJob?.cancel()
+            liveCategoriesJob?.cancel()
+            searchJob?.cancel()
+            jamManager.leaveRoom()
+            _uiState.update {
+                it.copy(
+                    profiles = updated,
+                    activeProfile = null,
+                    profileData = ProfileData(),
+                    activeDetail = null,
+                    activePlayback = null,
+                    pipPlayback = null,
+                    resolvingStream = false,
+                    isDetailLoading = false,
+                    isJoiningJam = false,
+                    heroPreviewStream = null,
+                    heroPreviewContentId = null,
+                    error = null,
+                    jamError = null
+                )
+            }
+        } else {
+            _uiState.update { it.copy(profiles = updated, settingsStatus = "Perfil eliminado") }
         }
     }
 
@@ -308,7 +421,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun exportProfilesBackup() {
         viewModelScope.launch {
             try {
-                val path = profileStore.exportBackup()
+                val path = withContext(Dispatchers.IO) { profileStore.exportBackup() }
                 _uiState.update { it.copy(settingsStatus = "Respaldo guardado en: $path") }
             } catch (e: Exception) {
                 _uiState.update { it.copy(settingsStatus = e.message ?: "Error al exportar respaldo") }
@@ -319,11 +432,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun importProfilesBackup() {
         viewModelScope.launch {
             try {
-                val msg = profileStore.importBackup()
-                val refreshedProfiles = profileStore.getProfiles()
                 val activeId = _uiState.value.activeProfile?.id
-                val active = refreshedProfiles.firstOrNull { it.id == activeId } ?: refreshedProfiles.firstOrNull()
-                val data = active?.let { profileStore.getProfileData(it.id) } ?: ProfileData()
+                val (msg, refreshedProfiles, active, data) = withContext(Dispatchers.IO) {
+                    val m = profileStore.importBackup()
+                    val profiles = profileStore.getProfiles()
+                    val act = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+                    val d = act?.let { profileStore.getProfileData(it.id) } ?: ProfileData()
+                    ImportResult(m, profiles, act, d)
+                }
+                TvSoundFx.enabled = data.uiSoundsEnabled
+                XuperColors.applyPreset(AppThemePreset.fromId(data.themePresetId))
                 _uiState.update {
                     it.copy(
                         profiles = refreshedProfiles,
@@ -332,11 +450,21 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         settingsStatus = msg
                     )
                 }
+                if (active?.isKids == true && _uiState.value.selectedTab != NavTab.KIDS) {
+                    selectTab(NavTab.KIDS)
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(settingsStatus = e.message ?: "Error al importar respaldo") }
             }
         }
     }
+
+    private data class ImportResult(
+        val msg: String,
+        val profiles: List<UserProfile>,
+        val active: UserProfile?,
+        val data: ProfileData
+    )
 
     fun checkForUpdates(silent: Boolean = false) {
         viewModelScope.launch {
@@ -369,7 +497,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val msg = AndroidTvIntegration.downloadAndInstallApk(getApplication(), url) { pct ->
                     _uiState.update { it.copy(otaDownloadProgress = pct, settingsStatus = "Descargando actualización ($pct%)...") }
                 }
-                _uiState.update { it.copy(isCheckingOta = false, otaDownloadProgress = null, settingsStatus = msg) }
+                _uiState.update { it.copy(isCheckingOta = false, otaDownloadProgress = null, otaBannerDismissed = true, settingsStatus = msg) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isCheckingOta = false, otaDownloadProgress = null, settingsStatus = e.message ?: "Error al descargar APK") }
             }
@@ -382,6 +510,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         detailJob = viewModelScope.launch {
             try {
                 val loaded = repo.getSeasonDetail(detail, season)
+                coroutineContext.ensureActive()
                 val merged = loaded.copy(
                     seasons = if (loaded.seasons.isNotEmpty()) loaded.seasons else detail.seasons,
                     posterUrl = loaded.posterUrl.ifBlank { detail.posterUrl },
@@ -390,6 +519,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(activeDetail = merged, isDetailLoading = false, selectedSeasonNumber = season.seasonNumber)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(isDetailLoading = false, error = "No se pudo cargar Temporada ${season.seasonNumber}") }
             }
@@ -532,13 +663,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCurrentHistory() {
         val p = _uiState.value.activeProfile ?: return
-        val updated = profileStore.clearHistory(p.id)
+        val updated = profileStore.clearHistory(p.id, clearEpisodeProgress = true)
         _uiState.update { it.copy(profileData = updated, settingsStatus = "Historial del perfil limpiado") }
     }
 
     fun clearCatalogCache() {
         catalogCache.clear()
         detailCache.clear()
+        streamPrefetchCache.clear()
         liveChannelsCache.clear()
         liveCategoriesCache = emptyList()
         _uiState.update { it.copy(settingsStatus = "Caché de catálogo y canales limpiada") }
@@ -596,6 +728,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: NavTab) {
+        clearHeroPreview()
         val genres = SmartCuratorEngine.genresForTab(tab.rootKey)
         _uiState.update {
             it.copy(
@@ -762,6 +895,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLoading = true, error = null, rawSections = emptyList(), sections = emptyList()) }
             try {
                 val sections = repo.getHome(rootKey)
+                coroutineContext.ensureActive()
                 if (sections.isNotEmpty()) {
                     catalogCache[rootKey] = sections
                     if (rootKey == "movies") {
@@ -783,6 +917,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         error = if (sections.isEmpty()) "No se encontró contenido disponible" else null
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, error = e.message ?: "Error cargando catálogo") }
             }
@@ -798,6 +934,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadLiveCategories() {
+        liveCategoriesJob?.cancel()
         liveJob?.cancel()
         if (liveCategoriesCache.isNotEmpty()) {
             val allCats = buildLiveCategoryList(liveCategoriesCache)
@@ -807,15 +944,18 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             loadLiveChannels(currentId)
             return
         }
-        liveJob = viewModelScope.launch {
+        liveCategoriesJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
                 val cats = repo.getLiveCategories()
+                coroutineContext.ensureActive()
                 liveCategoriesCache = cats
                 val allCats = buildLiveCategoryList(cats)
                 val firstId = cats.firstOrNull()?.id ?: allCats.first().id
                 _uiState.update { it.copy(liveCategories = allCats, selectedLiveCategoryId = firstId) }
                 loadLiveChannels(firstId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val fallbackCats = buildLiveCategoryList(emptyList())
                 _uiState.update {
@@ -889,6 +1029,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     repo.getLiveChannels(categoryId)
                 }
+                coroutineContext.ensureActive()
                 if (channels.isNotEmpty()) {
                     liveChannelsCache[categoryId] = channels
                 }
@@ -900,6 +1041,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         error = if (channels.isEmpty()) "Sin canales en esta categoría" else null
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, error = e.message ?: "Error cargando canales") }
             }
@@ -959,6 +1102,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     error = if (vodResults.isEmpty() && liveResults.isEmpty()) "Sin resultados para \"$q\"" else null
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             _uiState.update { it.copy(isLoading = false, error = "No se pudo completar la búsqueda. Verifica tu conexión.") }
         }
@@ -970,9 +1115,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         detailJob?.cancel()
         val cached = detailCache[item.contentId]
         if (cached != null) {
+            val defaultSeason = cached.seasons.firstOrNull()?.seasonNumber ?: 1
             _uiState.update {
-                it.copy(activeDetail = cached, isDetailLoading = false, error = null)
+                it.copy(
+                    activeDetail = cached,
+                    selectedSeasonNumber = defaultSeason,
+                    isDetailLoading = false,
+                    error = null
+                )
             }
+            prefetchPrimaryStream(cached)
             return
         }
 
@@ -993,21 +1145,34 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             source = item.source
         )
         _uiState.update {
-            it.copy(activeDetail = optimisticDetail, isDetailLoading = true, error = null)
+            it.copy(
+                activeDetail = optimisticDetail,
+                selectedSeasonNumber = 1,
+                isDetailLoading = true,
+                error = null
+            )
         }
 
         detailJob = viewModelScope.launch {
             try {
                 val fullDetail = repo.getDetail(item)
+                coroutineContext.ensureActive()
                 detailCache[item.contentId] = fullDetail
+                val defaultSeason = fullDetail.seasons.firstOrNull()?.seasonNumber ?: 1
                 _uiState.update { state ->
                     if (state.activeDetail?.contentId == item.contentId) {
-                        state.copy(activeDetail = fullDetail, isDetailLoading = false)
+                        state.copy(
+                            activeDetail = fullDetail,
+                            selectedSeasonNumber = defaultSeason,
+                            isDetailLoading = false
+                        )
                     } else {
                         state
                     }
                 }
                 prefetchPrimaryStream(fullDetail)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { state ->
                     if (state.activeDetail?.contentId == item.contentId) {
@@ -1022,16 +1187,25 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeDetail() {
         detailJob?.cancel()
-        _uiState.update { it.copy(activeDetail = null, isDetailLoading = false, error = null) }
+        playbackResolveJob?.cancel()
+        prefetchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeDetail = null,
+                isDetailLoading = false,
+                resolvingStream = false,
+                error = null
+            )
+        }
     }
 
     private fun prefetchPrimaryStream(detail: MediaDetail) {
         prefetchJob?.cancel()
         val firstEp = detail.episodes.firstOrNull()
         val epId = firstEp?.contentId ?: detail.contentId
-        val cacheKey = "${detail.source}:$epId"
+        val cacheKey = streamCacheKey(detail.source, epId)
         val existing = streamPrefetchCache[cacheKey]
-        if (existing != null && (System.currentTimeMillis() - existing.first) < 180_000L) return
+        if (existing != null && (System.currentTimeMillis() - existing.first) < STREAM_PREFETCH_TTL_MS) return
 
         prefetchJob = viewModelScope.launch {
             try {
@@ -1042,7 +1216,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     source = detail.source,
                     episodeNumber = firstEp?.number ?: 1
                 )
+                coroutineContext.ensureActive()
                 streamPrefetchCache[cacheKey] = System.currentTimeMillis() to resolved
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
     }
@@ -1066,28 +1243,58 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMovie(detail: MediaDetail, resumeFromHistory: Boolean = true) {
-        viewModelScope.launch {
-            val hist = if (resumeFromHistory) getHistoryEntry(detail.contentId) else null
-            val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
+        playbackResolveJob?.cancel()
+        previewJob?.cancel()
+        playbackResolveJob = viewModelScope.launch {
+            val hist = if (resumeFromHistory) getHistoryEntry(detail.contentId, detail.title) else null
+            var effectiveDetail = detail
+            var seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
+
+            if (resumeFromHistory && detail.isSeries && hist != null && hist.seasonNumber > 0 && hist.seasonNumber != seasonNum) {
+                val targetSeason = detail.seasons.firstOrNull { it.seasonNumber == hist.seasonNumber }
+                if (targetSeason != null) {
+                    _uiState.update { it.copy(resolvingStream = true, error = null) }
+                    try {
+                        val loaded = repo.getSeasonDetail(detail, targetSeason)
+                        coroutineContext.ensureActive()
+                        effectiveDetail = loaded.copy(
+                            seasons = if (loaded.seasons.isNotEmpty()) loaded.seasons else detail.seasons,
+                            posterUrl = loaded.posterUrl.ifBlank { detail.posterUrl },
+                            backdropUrl = loaded.backdropUrl.ifBlank { detail.backdropUrl }
+                        )
+                        seasonNum = targetSeason.seasonNumber
+                        _uiState.update { state ->
+                            if (state.activeDetail?.contentId == effectiveDetail.contentId) {
+                                state.copy(activeDetail = effectiveDetail, selectedSeasonNumber = seasonNum)
+                            } else state
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Fall back to already loaded season episodes if season lookup fails
+                    }
+                }
+            }
 
             // Resolve the EXACT episode to resume (if series has saved progress)
-            var targetEp = detail.episodes.firstOrNull()
+            var targetEp = effectiveDetail.episodes.firstOrNull()
             var resumeMs = 0L
-            if (detail.episodes.isNotEmpty() && hist != null) {
-                val matchedIdx = detail.episodes.indexOfFirst {
-                    (hist.episodeContentId.isNotBlank() && it.contentId == hist.episodeContentId) ||
-                        (hist.episodeNumber > 0 && it.number == hist.episodeNumber)
+            if (effectiveDetail.episodes.isNotEmpty() && hist != null) {
+                val matchedIdx = effectiveDetail.episodes.indexOfFirst {
+                    hist.episodeContentId.isNotBlank() && it.contentId == hist.episodeContentId
+                }.takeIf { it >= 0 } ?: effectiveDetail.episodes.indexOfFirst {
+                    hist.episodeNumber > 0 && it.number == hist.episodeNumber
                 }
                 if (matchedIdx >= 0) {
-                    val matchedEp = detail.episodes[matchedIdx]
+                    val matchedEp = effectiveDetail.episodes[matchedIdx]
                     val epProg = _uiState.value.profileData.episodeProgress[matchedEp.contentId]
                     val effPos = epProg?.positionMs ?: hist.positionMs
                     val effDur = (epProg?.durationMs ?: 0L).takeIf { it > 0L } ?: hist.durationMs
                     val isWatched = _uiState.value.profileData.watchedEpisodes.contains(matchedEp.contentId) ||
                         (effDur > 0L && effPos.toFloat() / effDur >= 0.85f)
-                    if (isWatched && matchedIdx + 1 < detail.episodes.size) {
+                    if (isWatched && matchedIdx + 1 < effectiveDetail.episodes.size) {
                         // Netflix behavior: auto-advance to next episode if previous is watched (>=85%)
-                        targetEp = detail.episodes[matchedIdx + 1]
+                        targetEp = effectiveDetail.episodes[matchedIdx + 1]
                         val nextProg = _uiState.value.profileData.episodeProgress[targetEp.contentId]
                         resumeMs = if (nextProg != null && nextProg.progressFraction < 0.85f) nextProg.positionMs else 0L
                     } else {
@@ -1095,44 +1302,45 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         resumeMs = if (isWatched) 0L else effPos
                     }
                 }
-            } else if (!detail.isSeries && hist != null) {
+            } else if (!effectiveDetail.isSeries && hist != null) {
                 val finished = hist.durationMs > 0L && hist.progressFraction >= 0.85f
                 resumeMs = if (finished) 0L else hist.positionMs
             }
 
-            val epIdx = if (targetEp != null) detail.episodes.indexOfFirst { it.contentId == targetEp.contentId } else -1
-            val nextEp = if (epIdx >= 0) detail.episodes.getOrNull(epIdx + 1) else null
-            val epId = targetEp?.contentId ?: detail.contentId
-            val cacheKey = "${detail.source}:$epId"
+            val epIdx = if (targetEp != null) effectiveDetail.episodes.indexOfFirst { it.contentId == targetEp.contentId } else -1
+            val nextEp = if (epIdx >= 0) effectiveDetail.episodes.getOrNull(epIdx + 1) else null
+            val epId = targetEp?.contentId ?: effectiveDetail.contentId
+            val cacheKey = streamCacheKey(effectiveDetail.source, epId)
             val prefetched = streamPrefetchCache[cacheKey]
-                ?.takeIf { (System.currentTimeMillis() - it.first) < 180_000L }
+                ?.takeIf { (System.currentTimeMillis() - it.first) < STREAM_PREFETCH_TTL_MS }
                 ?.second
 
             if (prefetched == null) {
                 _uiState.update { it.copy(resolvingStream = true, error = null) }
             } else {
-                _uiState.update { it.copy(error = null) }
+                _uiState.update { it.copy(resolvingStream = false, error = null) }
             }
             try {
-                val displayTitle = if (targetEp != null) "${detail.title} • T${seasonNum}:E${targetEp.number}" else detail.title
+                val displayTitle = if (targetEp != null) "${effectiveDetail.title} • T${seasonNum}:E${targetEp.number}" else effectiveDetail.title
                 val stream = prefetched ?: repo.resolveVod(
                     contentId = epId,
-                    seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
+                    seriesContentId = if (effectiveDetail.episodes.isNotEmpty()) effectiveDetail.contentId else "",
                     title = displayTitle,
-                    source = detail.source,
+                    source = effectiveDetail.source,
                     episodeNumber = targetEp?.number ?: 1
                 ).also {
                     streamPrefetchCache[cacheKey] = System.currentTimeMillis() to it
                 }
+                coroutineContext.ensureActive()
                 val sourceItem = MediaItem(
-                    contentId = detail.contentId,
-                    title = detail.title,
-                    posterUrl = detail.posterUrl,
-                    backdropUrl = detail.backdropUrl,
-                    isSeries = detail.isSeries,
-                    score = detail.score,
-                    year = detail.year,
-                    source = detail.source
+                    contentId = effectiveDetail.contentId,
+                    title = effectiveDetail.title,
+                    posterUrl = effectiveDetail.posterUrl,
+                    backdropUrl = effectiveDetail.backdropUrl,
+                    isSeries = effectiveDetail.isSeries,
+                    score = effectiveDetail.score,
+                    year = effectiveDetail.year,
+                    source = effectiveDetail.source
                 )
                 val activeProfileId = _uiState.value.activeProfile?.id
                 val initialUpdatedData = if (activeProfileId != null) {
@@ -1148,6 +1356,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         episodeTitle = targetEp?.title.orEmpty()
                     )
                 } else _uiState.value.profileData
+                coroutineContext.ensureActive()
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1162,10 +1371,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                             episodeNumber = targetEp?.number ?: 0,
                             episodeTitle = targetEp?.title.orEmpty(),
                             nextEpisode = nextEp,
-                            sourceDetail = detail
+                            sourceDetail = effectiveDetail
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "No se pudo reproducir") }
             }
@@ -1173,8 +1384,18 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playEpisode(detail: MediaDetail, episode: EpisodeItem, resumeFromHistory: Boolean = true) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(resolvingStream = true, error = null) }
+        playbackResolveJob?.cancel()
+        previewJob?.cancel()
+        playbackResolveJob = viewModelScope.launch {
+            val cacheKey = streamCacheKey(detail.source, episode.contentId)
+            val cachedStream = streamPrefetchCache[cacheKey]
+                ?.takeIf { System.currentTimeMillis() - it.first < STREAM_PREFETCH_TTL_MS }
+                ?.second
+            if (cachedStream == null) {
+                _uiState.update { it.copy(resolvingStream = true, error = null) }
+            } else {
+                _uiState.update { it.copy(resolvingStream = false, error = null) }
+            }
             try {
                 val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
                 val epIdx = detail.episodes.indexOfFirst { it.contentId == episode.contentId }
@@ -1182,15 +1403,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val savedEp = if (resumeFromHistory) _uiState.value.profileData.episodeProgress[episode.contentId] else null
                 val alreadyWatched = _uiState.value.profileData.watchedEpisodes.contains(episode.contentId)
                 val startPos = if (savedEp != null && !alreadyWatched && savedEp.progressFraction < 0.85f) savedEp.positionMs else 0L
-                val cacheKey = "${detail.contentId}_${episode.contentId}"
-                val cachedStream = streamPrefetchCache[cacheKey]?.takeIf { System.currentTimeMillis() - it.first < 240_000L }?.second
                 val stream = cachedStream ?: repo.resolveVod(
                     contentId = episode.contentId,
                     seriesContentId = detail.contentId,
                     title = "${detail.title} • T${seasonNum}:E${episode.number}",
                     source = detail.source,
                     episodeNumber = episode.number
-                )
+                ).also {
+                    streamPrefetchCache[cacheKey] = System.currentTimeMillis() to it
+                }
+                coroutineContext.ensureActive()
                 val sourceItem = MediaItem(
                     contentId = detail.contentId,
                     title = detail.title,
@@ -1215,6 +1437,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         episodeTitle = episode.title
                     )
                 } else _uiState.value.profileData
+                coroutineContext.ensureActive()
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1241,6 +1464,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         episodeTitle = episode.title
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "No se pudo reproducir episodio") }
             }
@@ -1248,11 +1473,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playLiveChannel(channel: LiveChannel) {
-        viewModelScope.launch {
+        playbackResolveJob?.cancel()
+        previewJob?.cancel()
+        playbackResolveJob = viewModelScope.launch {
             val previousChannel = _uiState.value.activePlayback?.currentLiveChannel
             _uiState.update { it.copy(resolvingStream = true, error = null, triggeredReminder = null) }
             try {
                 val stream = repo.resolveLive(channel)
+                coroutineContext.ensureActive()
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1266,6 +1494,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(resolvingStream = false, error = e.message ?: "Canal no disponible") }
             }
@@ -1278,25 +1508,33 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val sourceItem = current.sourceItem ?: return
         if (current.stream.isLive || positionMs <= 2_000L) return
 
-        var updated = profileStore.recordWatchProgress(
-            profileId = profile.id,
-            item = sourceItem,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            episodeLabel = current.episodeLabel,
-            episodeContentId = current.episodeContentId,
-            seasonNumber = current.seasonNumber,
-            episodeNumber = current.episodeNumber,
-            episodeTitle = current.episodeTitle
-        )
-        val epId = current.episodeContentId
-        if (epId.isNotBlank() && durationMs > 0L && positionMs.toFloat() / durationMs > 0.85f) {
-            updated = profileStore.markEpisodeWatched(profile.id, epId)
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                var nextData = profileStore.recordWatchProgress(
+                    profileId = profile.id,
+                    item = sourceItem,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    episodeLabel = current.episodeLabel,
+                    episodeContentId = current.episodeContentId,
+                    seasonNumber = current.seasonNumber,
+                    episodeNumber = current.episodeNumber,
+                    episodeTitle = current.episodeTitle
+                )
+                val epId = current.episodeContentId
+                if (epId.isNotBlank() && durationMs > 0L && positionMs.toFloat() / durationMs > 0.85f) {
+                    nextData = profileStore.markEpisodeWatched(profile.id, epId)
+                }
+                nextData
+            }
+            if (_uiState.value.activeProfile?.id == profile.id) {
+                _uiState.update { it.copy(profileData = updated) }
+            }
         }
-        _uiState.update { it.copy(profileData = updated) }
     }
 
     fun closePlayer(positionMs: Long = 0L, durationMs: Long = 0L) {
+        playbackResolveJob?.cancel()
         val current = _uiState.value.activePlayback
         val profile = _uiState.value.activeProfile
         if (current?.sourceItem != null && profile != null && !current.stream.isLive) {
@@ -1315,12 +1553,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             if (epId.isNotBlank() && durationMs > 0L && positionMs.toFloat() / durationMs > 0.85f) {
                 updated = profileStore.markEpisodeWatched(profile.id, epId)
             }
-            _uiState.update { it.copy(profileData = updated, activePlayback = null) }
+            _uiState.update { it.copy(profileData = updated, activePlayback = null, resolvingStream = false, error = null) }
             if (_uiState.value.cloudSyncConfig.githubToken.isNotBlank()) {
                 syncCloudNow(silent = true)
             }
         } else {
-            _uiState.update { it.copy(activePlayback = null) }
+            _uiState.update { it.copy(activePlayback = null, resolvingStream = false, error = null) }
         }
         jamManager.leaveRoom()
     }
@@ -1342,6 +1580,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class SyncReadResult(
+        val profiles: List<UserProfile>,
+        val data: ProfileData,
+        val config: CloudSyncConfig
+    )
+
     fun syncCloudNow(silent: Boolean = false) {
         val cfg = profileStore.getCloudSyncConfig()
         if (cfg.githubToken.isBlank()) {
@@ -1353,16 +1597,30 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSyncingCloud = true) }
             val result = cloudSyncManager.syncWithCloud(cfg)
             val activePid = _uiState.value.activeProfile?.id
-            val refreshedProfiles = profileStore.getProfiles()
-            val refreshedData = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData
+            val syncRead = withContext(Dispatchers.IO) {
+                SyncReadResult(
+                    profiles = profileStore.getProfiles(),
+                    data = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData,
+                    config = profileStore.getCloudSyncConfig()
+                )
+            }
+            val refreshedActive = activePid?.let { id -> syncRead.profiles.firstOrNull { it.id == id } }
+            if (activePid != null) {
+                TvSoundFx.enabled = syncRead.data.uiSoundsEnabled
+                XuperColors.applyPreset(AppThemePreset.fromId(syncRead.data.themePresetId))
+            }
             _uiState.update {
                 it.copy(
                     isSyncingCloud = false,
-                    profiles = refreshedProfiles,
-                    profileData = refreshedData,
-                    cloudSyncConfig = profileStore.getCloudSyncConfig(),
+                    profiles = syncRead.profiles,
+                    activeProfile = refreshedActive ?: it.activeProfile,
+                    profileData = syncRead.data,
+                    cloudSyncConfig = syncRead.config,
                     settingsStatus = if (!silent) result.message else it.settingsStatus
                 )
+            }
+            if (refreshedActive?.isKids == true && _uiState.value.selectedTab != NavTab.KIDS) {
+                selectTab(NavTab.KIDS)
             }
         }
     }
@@ -1388,15 +1646,29 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSyncingCloud = true, settingsStatus = "Conectando por Wi-Fi a $peerAddress...") }
             val res = cloudSyncManager.syncWithLanPeer(peerAddress)
             val activePid = _uiState.value.activeProfile?.id
-            val refreshedProfiles = profileStore.getProfiles()
-            val refreshedData = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData
+            val syncRead = withContext(Dispatchers.IO) {
+                SyncReadResult(
+                    profiles = profileStore.getProfiles(),
+                    data = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData,
+                    config = profileStore.getCloudSyncConfig()
+                )
+            }
+            val refreshedActive = activePid?.let { id -> syncRead.profiles.firstOrNull { it.id == id } }
+            if (activePid != null) {
+                TvSoundFx.enabled = syncRead.data.uiSoundsEnabled
+                XuperColors.applyPreset(AppThemePreset.fromId(syncRead.data.themePresetId))
+            }
             _uiState.update {
                 it.copy(
                     isSyncingCloud = false,
-                    profiles = refreshedProfiles,
-                    profileData = refreshedData,
+                    profiles = syncRead.profiles,
+                    activeProfile = refreshedActive ?: it.activeProfile,
+                    profileData = syncRead.data,
                     settingsStatus = res.message
                 )
+            }
+            if (refreshedActive?.isKids == true && _uiState.value.selectedTab != NavTab.KIDS) {
+                selectTab(NavTab.KIDS)
             }
         }
     }
@@ -1418,34 +1690,64 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestHeroPreview(item: MediaItem) {
-        if (!_uiState.value.profileData.heroAutoPreview) return
-        if (_uiState.value.heroPreviewContentId == item.contentId && _uiState.value.heroPreviewStream != null) return
+        val snap0 = _uiState.value
+        val originTab = snap0.selectedTab
+        val catalogTabs = setOf(NavTab.MOVIES, NavTab.SERIES, NavTab.ANIME, NavTab.KIDS)
+        if (snap0.activeProfile == null || !snap0.profileData.heroAutoPreview || originTab !in catalogTabs) return
+        if (snap0.heroPreviewContentId == item.contentId && snap0.heroPreviewStream != null) return
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
             _uiState.update { it.copy(heroPreviewStream = null, heroPreviewContentId = null) }
             kotlinx.coroutines.delay(2_200L)
-            if (!_uiState.value.profileData.heroAutoPreview || _uiState.value.activePlayback != null || _uiState.value.activeDetail != null) {
+            val snapAfterDelay = _uiState.value
+            if (snapAfterDelay.activeProfile == null ||
+                !snapAfterDelay.profileData.heroAutoPreview ||
+                snapAfterDelay.selectedTab != originTab ||
+                snapAfterDelay.activePlayback != null ||
+                snapAfterDelay.activeDetail != null ||
+                snapAfterDelay.focusedMediaItem?.contentId != item.contentId
+            ) {
                 return@launch
             }
             try {
                 val now = System.currentTimeMillis()
-                val cached = streamPrefetchCache[item.contentId]?.takeIf { now - it.first < 240_000L }?.second
-                val stream = cached ?: run {
-                    val detail = detailCache[item.contentId] ?: repo.getDetail(item).also { detailCache[item.contentId] = it }
+                val fastKey = if (!item.isSeries) streamCacheKey(item.source, item.contentId) else null
+                val cachedFast = fastKey?.let { key ->
+                    streamPrefetchCache[key]?.takeIf { now - it.first < STREAM_PREFETCH_TTL_MS }?.second
+                }
+                val stream = cachedFast ?: run {
+                    val detail = detailCache[item.contentId]
+                        ?: repo.getDetail(item).also { detailCache[item.contentId] = it }
+                    coroutineContext.ensureActive()
                     val targetEp = detail.episodes.firstOrNull()
-                    val resolved = repo.resolveVod(
-                        contentId = targetEp?.contentId ?: detail.contentId,
-                        seriesContentId = detail.contentId,
+                    val epId = targetEp?.contentId ?: detail.contentId
+                    val cacheKey = streamCacheKey(detail.source, epId)
+                    val cachedDetailStream = streamPrefetchCache[cacheKey]
+                        ?.takeIf { System.currentTimeMillis() - it.first < STREAM_PREFETCH_TTL_MS }
+                        ?.second
+                    cachedDetailStream ?: repo.resolveVod(
+                        contentId = epId,
+                        seriesContentId = if (detail.episodes.isNotEmpty()) detail.contentId else "",
                         title = detail.title,
                         source = detail.source,
                         episodeNumber = targetEp?.number ?: 1
-                    )
-                    streamPrefetchCache[item.contentId] = System.currentTimeMillis() to resolved
-                    resolved
+                    ).also { resolved ->
+                        streamPrefetchCache[cacheKey] = System.currentTimeMillis() to resolved
+                    }
                 }
-                if (_uiState.value.activePlayback == null && _uiState.value.activeDetail == null) {
+                coroutineContext.ensureActive()
+                val snapBeforeUpdate = _uiState.value
+                if (snapBeforeUpdate.activeProfile != null &&
+                    snapBeforeUpdate.profileData.heroAutoPreview &&
+                    snapBeforeUpdate.selectedTab == originTab &&
+                    snapBeforeUpdate.activePlayback == null &&
+                    snapBeforeUpdate.activeDetail == null &&
+                    snapBeforeUpdate.focusedMediaItem?.contentId == item.contentId
+                ) {
                     _uiState.update { it.copy(heroPreviewStream = stream, heroPreviewContentId = item.contentId) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Silent fallback to static backdrop
             }
@@ -1533,9 +1835,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.activePlayback ?: return
         val nextEp = current.nextEpisode ?: return
         val detail = current.sourceDetail ?: return
-        val cacheKey = "${detail.contentId}_${nextEp.contentId}"
+        val cacheKey = streamCacheKey(detail.source, nextEp.contentId)
         val now = System.currentTimeMillis()
-        if (streamPrefetchCache[cacheKey]?.let { now - it.first < 240_000L } == true) return
+        if (streamPrefetchCache[cacheKey]?.let { now - it.first < STREAM_PREFETCH_TTL_MS } == true) return
         viewModelScope.launch {
             try {
                 val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
@@ -1546,7 +1848,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     source = detail.source,
                     episodeNumber = nextEp.number
                 )
+                coroutineContext.ensureActive()
                 streamPrefetchCache[cacheKey] = System.currentTimeMillis() to stream
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
     }
@@ -1582,7 +1887,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     // --- v4.3: Modo Jam (Watch Party tipo Rave con Firebase Realtime DB) ---
 
     fun createJamFromDetail(detail: MediaDetail, episode: EpisodeItem? = null) {
-        viewModelScope.launch {
+        playbackResolveJob?.cancel()
+        previewJob?.cancel()
+        playbackResolveJob = viewModelScope.launch {
             _uiState.update { it.copy(resolvingStream = true, error = null, jamError = null) }
             try {
                 val seasonNum = _uiState.value.selectedSeasonNumber.coerceAtLeast(1)
@@ -1597,8 +1904,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     source = detail.source,
                     episodeNumber = targetEp?.number ?: 1
                 )
+                coroutineContext.ensureActive()
 
-                val hostName = _uiState.value.activeProfile?.name ?: "Death"
+                val hostName = _uiState.value.activeProfile?.name ?: "Anfitrión"
                 val roomRes = jamManager.createRoom(
                     hostName = hostName,
                     contentId = detail.contentId,
@@ -1617,9 +1925,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
                 roomRes.onFailure { err ->
+                    coroutineContext.ensureActive()
                     _uiState.update { it.copy(resolvingStream = false, error = "No se pudo crear sala Jam: ${err.message}") }
                     return@launch
                 }
+                coroutineContext.ensureActive()
 
                 val sourceItem = MediaItem(
                     contentId = detail.contentId,
@@ -1645,6 +1955,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         episodeTitle = targetEp?.title.orEmpty()
                     )
                 } else _uiState.value.profileData
+                coroutineContext.ensureActive()
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1663,6 +1974,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(resolvingStream = false, error = "Error creando Jam: ${e.message}") }
             }
@@ -1670,16 +1983,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun joinJamRoom(rawCode: String) {
-        viewModelScope.launch {
+        playbackResolveJob?.cancel()
+        previewJob?.cancel()
+        playbackResolveJob = viewModelScope.launch {
             _uiState.update { it.copy(isJoiningJam = true, jamError = null) }
             val userName = _uiState.value.activeProfile?.name ?: "Amigo"
             val res = jamManager.joinRoom(rawCode, userName)
             val room = res.getOrElse { err ->
+                coroutineContext.ensureActive()
                 _uiState.update { it.copy(isJoiningJam = false, jamError = err.message ?: "No se pudo unir a la sala") }
                 return@launch
             }
 
             try {
+                coroutineContext.ensureActive()
                 val resolvedTitle = if (room.episodeNumber > 0) "${room.title} • T${room.seasonNumber}:E${room.episodeNumber}" else room.title
                 val resolved = runCatching {
                     repo.resolveVod(
@@ -1690,6 +2007,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         episodeNumber = room.episodeNumber.coerceAtLeast(1)
                     )
                 }.getOrNull()
+                coroutineContext.ensureActive()
 
                 val stream = when {
                     room.streamUrl.isNotBlank() && resolved != null -> resolved.copy(
@@ -1715,6 +2033,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     isSeries = room.isSeries,
                     source = room.source
                 )
+                coroutineContext.ensureActive()
                 _uiState.update {
                     it.copy(
                         isJoiningJam = false,
@@ -1731,6 +2050,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            } catch (e: CancellationException) {
+                jamManager.leaveRoom()
+                throw e
             } catch (e: Exception) {
                 jamManager.leaveRoom()
                 _uiState.update { it.copy(isJoiningJam = false, jamError = "No se pudo cargar el video de la sala: ${e.message}") }
@@ -1789,7 +2111,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendJamChat(text: String, isReaction: Boolean = false) {
-        val sender = _uiState.value.activeProfile?.name ?: "Death"
+        val sender = _uiState.value.activeProfile?.name ?: "Usuario"
         jamManager.sendChatMessage(sender, text, isReaction)
     }
 

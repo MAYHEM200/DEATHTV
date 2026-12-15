@@ -7,11 +7,14 @@ import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
+import com.xupertv.androidtv.data.provider.JikanClient
 import com.xupertv.androidtv.data.provider.MagisClient
 import com.xupertv.androidtv.data.provider.MovieZoneClient
 import com.xupertv.androidtv.data.provider.TigreArgentinaClient
+import com.xupertv.androidtv.data.provider.TmdbClient
 import com.xupertv.androidtv.data.provider.TvPlusClient
 import com.xupertv.androidtv.data.network.XuperHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -31,6 +34,8 @@ class XuperRepository(context: Context) {
     private val movieZone = MovieZoneClient()
     private val tvPlus = TvPlusClient()
     private val tigreAr = TigreArgentinaClient()
+    private val tmdb = TmdbClient()
+    private val jikan = JikanClient()
 
     suspend fun getHome(root: String): List<CatalogSection> {
         val raw = try {
@@ -95,11 +100,13 @@ class XuperRepository(context: Context) {
     }
 
     suspend fun getDetail(item: MediaItem): MediaDetail {
-        return if (item.source == "moviezone" || item.contentId.startsWith("mz_")) {
+        val raw = if (item.source == "moviezone" || item.contentId.startsWith("mz_")) {
             movieZone.detail(item)
         } else {
             magis.detail(item.contentId, item.isSeries)
         }
+        val withTmdb = runCatching { tmdb.enrichIfNeeded(raw) }.getOrDefault(raw)
+        return runCatching { jikan.enrichIfNeeded(withTmdb) }.getOrDefault(withTmdb)
     }
 
     suspend fun getSeasonDetail(detail: MediaDetail, season: com.xupertv.androidtv.data.model.SeasonItem): MediaDetail {
@@ -128,11 +135,45 @@ class XuperRepository(context: Context) {
         episodeNumber: Int = 1
     ): ResolvedStream {
         if (source == "moviezone" || contentId.startsWith("mz_")) {
-            return movieZone.resolve(contentId, title)
+            return try {
+                movieZone.resolve(contentId, title)
+            } catch (mzErr: Exception) {
+                if (mzErr is CancellationException) throw mzErr
+                android.util.Log.w("XuperRepo", "MovieZone resolve failed for '$title' ($contentId): ${mzErr.message}")
+                val rescued = try {
+                    val cleanTitle = title
+                        .replace(Regex("\\s*•\\s*T\\d+:E\\d+.*$", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("\\(\\d{4}\\)"), "")
+                        .replace(":", " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    if (cleanTitle.length >= 2) {
+                        val candidates = magis.search(cleanTitle)
+                        val isSeriesHint = seriesContentId.isNotBlank() || title.contains("T1:", ignoreCase = true) || title.contains(":E", ignoreCase = true)
+                        val match = candidates.firstOrNull { it.isSeries == isSeriesHint } ?: candidates.firstOrNull()
+                        if (match != null) {
+                            val detail = magis.detail(match.contentId, isSeriesHint = match.isSeries)
+                            val targetEp = if (detail.isSeries && detail.episodes.isNotEmpty()) {
+                                detail.episodes.firstOrNull { it.number == episodeNumber } ?: detail.episodes.first()
+                            } else null
+                            magis.resolveVod(
+                                contentId = targetEp?.contentId ?: detail.contentId,
+                                seriesContentId = if (targetEp != null) detail.contentId else "",
+                                title = title
+                            )
+                        } else null
+                    } else null
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+                rescued ?: throw mzErr
+            }
         }
         return try {
             magis.resolveVod(contentId, seriesContentId, title)
         } catch (magisErr: Exception) {
+            if (magisErr is CancellationException) throw magisErr
             android.util.Log.w("XuperRepo", "Magis resolveVod failed for '$title' ($contentId): ${magisErr.message}")
             val rescued = try {
                 movieZone.rescueByTitle(
@@ -141,6 +182,7 @@ class XuperRepository(context: Context) {
                     episodeNumber = episodeNumber
                 )
             } catch (mzErr: Exception) {
+                if (mzErr is CancellationException) throw mzErr
                 android.util.Log.w("XuperRepo", "MovieZone rescue failed for '$title': ${mzErr.message}")
                 null
             }

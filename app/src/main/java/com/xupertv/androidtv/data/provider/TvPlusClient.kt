@@ -42,6 +42,7 @@ class TvPlusClient {
         )
     }
 
+    @Volatile
     private var bestBridge: String = "live"
 
     private fun decodeEscapes(raw: String): String {

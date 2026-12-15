@@ -3,6 +3,8 @@ package com.xupertv.androidtv.data.provider
 import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.network.XuperHttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 
@@ -18,8 +20,11 @@ class TigreArgentinaClient {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
 
+    @Volatile
     private var cachedChannels: List<LiveChannel> = emptyList()
+    @Volatile
     private var cachedAt: Long = 0L
+    private val refreshMutex = Mutex()
 
     private fun downloadText(url: String): String {
         val req = Request.Builder()
@@ -37,38 +42,44 @@ class TigreArgentinaClient {
         if (!force && cachedChannels.isNotEmpty() && (now - cachedAt) < 15 * 60 * 1000L) {
             return@withContext cachedChannels
         }
-
-        val sources = mutableListOf<String>()
-        try {
-            val primary = downloadText("$TIGRE_URL?t=$now")
-            if (primary.contains("#EXTINF", ignoreCase = true)) {
-                sources.add(primary)
-            } else {
-                // lista.txt might contain sub-M3U URLs
-                primary.lines().map { it.trim() }.filter { it.startsWith("http") }.take(4).forEach { subUrl ->
-                    try {
-                        val sub = downloadText(subUrl)
-                        if (sub.contains("#EXTINF", ignoreCase = true)) sources.add(sub)
-                    } catch (_: Exception) {}
-                }
+        refreshMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
+            if (!force && cachedChannels.isNotEmpty() && (lockedNow - cachedAt) < 15 * 60 * 1000L) {
+                return@withLock cachedChannels
             }
-        } catch (_: Exception) {}
 
-        if (sources.isEmpty()) {
+            val sources = mutableListOf<String>()
             try {
-                sources.add(downloadText(IPTV_ORG_AR_URL))
+                val primary = downloadText("$TIGRE_URL?t=$lockedNow")
+                if (primary.contains("#EXTINF", ignoreCase = true)) {
+                    sources.add(primary)
+                } else {
+                    // lista.txt might contain sub-M3U URLs
+                    primary.lines().map { it.trim() }.filter { it.startsWith("http") }.take(4).forEach { subUrl ->
+                        try {
+                            val sub = downloadText(subUrl)
+                            if (sub.contains("#EXTINF", ignoreCase = true)) sources.add(sub)
+                        } catch (_: Exception) {}
+                    }
+                }
             } catch (_: Exception) {}
-        }
 
-        val parsed = sources.flatMap { parseM3u(it) }
-            .distinctBy { it.streamUrl }
-            .mapIndexed { index, ch -> ch.copy(channelNumber = index + 1) }
+            if (sources.isEmpty()) {
+                try {
+                    sources.add(downloadText(IPTV_ORG_AR_URL))
+                } catch (_: Exception) {}
+            }
 
-        if (parsed.isNotEmpty()) {
-            cachedChannels = parsed
-            cachedAt = now
+            val parsed = sources.flatMap { parseM3u(it) }
+                .distinctBy { it.streamUrl }
+                .mapIndexed { index, ch -> ch.copy(channelNumber = index + 1) }
+
+            if (parsed.isNotEmpty()) {
+                cachedChannels = parsed
+                cachedAt = lockedNow
+            }
+            parsed
         }
-        parsed
     }
 
     suspend fun fetchCustomM3u(url: String): List<LiveChannel> = withContext(Dispatchers.IO) {
