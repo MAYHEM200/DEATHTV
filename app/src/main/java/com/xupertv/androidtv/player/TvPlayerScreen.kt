@@ -872,6 +872,9 @@ fun TvPlayerScreen(
                 }
             },
             update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
                 view.resizeMode = resizeModes[resizeModeIndex].second
                 view.subtitleView?.let { sv ->
                     val fg = if (localSubColor == "YELLOW") android.graphics.Color.parseColor("#FFE047") else android.graphics.Color.WHITE
