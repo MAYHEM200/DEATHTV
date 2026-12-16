@@ -277,11 +277,13 @@ fun XuperTvApp(
                         val detail = state.activeDetail!!
                         val resumeMs = vm.getResumePositionMs(detail.contentId)
                         val historyEntry = vm.getHistoryEntry(detail.contentId, detail.title)
-                        val relatedItems = remember(state.sections, detail.contentId) {
-                            state.sections.flatMap { it.items }
-                                .filter { it.contentId != detail.contentId }
-                                .distinctBy { it.contentId }
-                                .take(10)
+                        val relatedItems = remember(state.rawSections, state.sections, detail.contentId, state.profileData.ratings) {
+                            com.xupertv.androidtv.data.ai.SmartCuratorEngine.recommendRelated(
+                                detail = detail,
+                                rawSections = state.rawSections.ifEmpty { state.sections },
+                                ratings = state.profileData.ratings,
+                                limit = 12
+                            )
                         }
                         DetailScreen(
                             detail = detail,

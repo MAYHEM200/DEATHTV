@@ -1,9 +1,11 @@
 package com.xupertv.androidtv.data.ai
 
 import com.xupertv.androidtv.data.model.CatalogSection
+import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.profile.ProfileData
 import java.text.Normalizer
+import java.util.Calendar
 
 data class SmartGenreChip(
     val id: String,
@@ -108,12 +110,13 @@ object SmartCuratorEngine {
     private val seriesTitleRegex = Regex("""(?i)\b(t\d+|temporada\s*\d+|season\s*\d+|s\d+e\d+|capitulo|episodio)\b""")
 
     fun isLikelyAnime(item: MediaItem, sectionTitle: String = ""): Boolean {
-        if (item.contentId.startsWith("mz_animes_")) return true
+        if (item.contentId.startsWith("mz_animes_") || item.source == "anilist" || item.contentId.startsWith("al_")) return true
         val normTitle = normalize(item.title)
         val normSec = normalize(sectionTitle)
         if (westernNonAnimeBlocklist.any { normTitle.contains(it) }) return false
         if (animeSignals.any { normTitle.contains(it) }) return true
-        if (normSec.contains("anime") || normSec.contains("shonen") || normSec.contains("isekai") || normSec.contains("seinen")) {
+        if (normSec.contains("anime") || normSec.contains("shonen") || normSec.contains("isekai") ||
+            normSec.contains("seinen") || normSec.contains("donghua") || normSec.contains("crunchy")) {
             return true
         }
         return false
@@ -134,40 +137,42 @@ object SmartCuratorEngine {
      * Series only has Series (no anime), Anime only has Anime, and Kids only has safe Kids content.
      */
     fun enforceTabPurity(rootKey: String, rawSections: List<CatalogSection>): List<CatalogSection> {
+        val seenAcrossRows = HashSet<String>()
         val cleaned = rawSections.mapNotNull { sec ->
             val normSec = normalize(sec.title)
-            // Drop blatantly misplaced entire sections first
             val skipSection = when (rootKey) {
-                "movies" -> normSec.contains("anime") || normSec.contains("novela") || normSec.startsWith("series")
+                "movies" -> normSec.contains("anime") || normSec.contains("novela") || normSec.startsWith("series") || normSec.contains("dorama")
                 "series" -> normSec.contains("anime") || normSec.contains("pelicula")
-                "anime" -> normSec.contains("novela") || normSec.contains("terror") || normSec.contains("infantil")
-                "kids" -> normSec.contains("terror") || normSec.contains("horror") || normSec.contains("crimen") || normSec.contains("adulto")
+                "anime" -> normSec.contains("novela") || normSec.contains("terror") || normSec.contains("infantil") || normSec.contains("cine clasico")
+                "kids" -> normSec.contains("terror") || normSec.contains("horror") || normSec.contains("crimen") || normSec.contains("adulto") || normSec.contains("narco")
                 else -> false
             }
             if (skipSection) return@mapNotNull null
 
             val kept = sec.items.filter { item ->
                 val normTitle = normalize(item.title)
-                when (rootKey) {
+                val matchesTab = when (rootKey) {
                     "movies" -> {
                         val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle)
                         val isAnime = isLikelyAnime(item, sec.title)
                         !looksLikeSeries && !isAnime
                     }
                     "series" -> {
-                        val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle) || normSec.contains("serie") || normSec.contains("novela")
+                        val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle) ||
+                            normSec.contains("serie") || normSec.contains("novela") || normSec.contains("dorama")
                         val isAnime = isLikelyAnime(item, sec.title)
                         looksLikeSeries && !isAnime
                     }
                     "anime" -> {
                         val isWesternJunk = westernNonAnimeBlocklist.any { normTitle.contains(it) }
-                        !isWesternJunk && (isLikelyAnime(item, sec.title) || item.source == "magis")
+                        !isWesternJunk && isLikelyAnime(item, sec.title)
                     }
                     "kids" -> {
                         isSafeForKids(item, sec.title)
                     }
                     else -> true
                 }
+                matchesTab && seenAcrossRows.add(item.contentId)
             }
             if (kept.isEmpty()) null else CatalogSection(sec.title, kept)
         }
@@ -246,9 +251,28 @@ object SmartCuratorEngine {
         return mood.keywords.any { kw -> haystack.contains(kw) }
     }
 
+    private val genreAffinityBuckets: Map<String, List<String>> = mapOf(
+        "action" to listOf("accion", "action", "aventura", "adventure", "guerra", "war", "lucha", "fight", "john wick", "mision", "avengers", "batman", "spider", "deadpool", "marvel", "furiosa", "gladiador"),
+        "horror" to listOf("terror", "horror", "suspenso", "thriller", "miedo", "conjuro", "anabelle", "monja", "exorcista", "saw", "scream", "alien", "zombie", "diablo", "asesino", "misterio", "mystery"),
+        "comedy" to listOf("comedia", "comedy", "risa", "divert", "simpson", "friends", "office", "chavo", "barbie", "ted", "minions", "shrek", "betty"),
+        "scifi" to listOf("sci-fi", "ciencia", "ficcion", "fantasia", "fantasy", "dune", "avatar", "interstellar", "star wars", "harry potter", "anillos", "stranger", "witcher", "fallout", "matrix", "espacio", "futuro"),
+        "drama" to listOf("drama", "romance", "amor", "love", "crimen", "crime", "narcos", "breaking", "peaky", "sopranos", "historia", "biografia", "oppenheimer"),
+        "anime_shonen" to listOf("shonen", "dragon ball", "one piece", "naruto", "bleach", "jujutsu", "demon slayer", "kimetsu", "attack on titan", "shingeki", "hero academia", "solo leveling", "chainsaw", "kaiju", "dandadan"),
+        "anime_isekai" to listOf("isekai", "re:zero", "sword art", "slime", "overlord", "mushoku", "frieren", "konosuba", "magia", "fantasia"),
+        "anime_seinen" to listOf("seinen", "death note", "berserk", "tokyo ghoul", "monster", "vinland", "parasyte", "evangelion", "akira", "cyberpunk")
+    )
+
+    private fun inferBuckets(text: String): Set<String> {
+        val norm = normalize(text)
+        return genreAffinityBuckets.entries
+            .filter { (_, kws) -> kws.any { norm.contains(it) } }
+            .map { it.key }
+            .toSet()
+    }
+
     /**
      * Builds an AI-curated "Para ti" section by analyzing the active profile's watch history,
-     * favorites, and recent searches against the current catalog.
+     * favorites, likes/dislikes, genre affinities, and daily rotation so results stay fresh and relevant.
      */
     fun buildPersonalizedSection(
         profileName: String,
@@ -261,48 +285,125 @@ object SmartCuratorEngine {
 
         val watchedIds = profileData.history.map { it.item.contentId }.toSet()
         val favIds = profileData.favorites.map { it.contentId }.toSet()
+        val likedIds = profileData.ratings.filterValues { it > 0 }.keys
+        val dislikedIds = profileData.ratings.filterValues { it < 0 }.keys
 
-        // Extract affinity tokens from user's history, favorites & recent searches
         val stopWords = setOf("the", "los", "las", "del", "una", "uno", "con", "por", "para", "que", "como", "temporada", "season", "parte", "part")
         val affinityTokens = mutableMapOf<String, Double>()
-        fun addTokens(text: String, weight: Double) {
-            normalize(text)
-                .split(Regex("[^a-z0-9]+"))
+        val preferredBuckets = mutableMapOf<String, Double>()
+
+        fun addSignals(text: String, weight: Double) {
+            val norm = normalize(text)
+            norm.split(Regex("[^a-z0-9]+"))
                 .filter { it.length >= 3 && !stopWords.contains(it) }
                 .forEach { tok -> affinityTokens[tok] = (affinityTokens[tok] ?: 0.0) + weight }
+            inferBuckets(norm).forEach { b ->
+                preferredBuckets[b] = (preferredBuckets[b] ?: 0.0) + weight
+            }
         }
-        profileData.favorites.forEach { addTokens(it.title, 3.0) }
-        profileData.history.take(12).forEach { addTokens(it.item.title, 2.2) }
-        profileData.recentSearches.take(8).forEach { addTokens(it, 2.5) }
+        profileData.favorites.forEach { addSignals(it.title, 3.0) }
+        profileData.history.take(12).forEach { addSignals(it.item.title, 2.2) }
+        profileData.recentSearches.take(8).forEach { addSignals(it, 2.5) }
+        allItems.filter { it.first.contentId in likedIds }.forEach { addSignals("${it.first.title} ${it.second}", 3.2) }
+        allItems.filter { it.first.contentId in dislikedIds }.forEach { addSignals("${it.first.title} ${it.second}", -2.5) }
 
         val prefersSeries = profileData.history.count { it.item.isSeries } + profileData.favorites.count { it.isSeries } >
             profileData.history.count { !it.item.isSeries } + profileData.favorites.count { !it.isSeries }
 
+        val daySeed = Calendar.getInstance().get(Calendar.DAY_OF_YEAR) + profileName.hashCode()
+
         val scored = allItems
-            .filterNot { watchedIds.contains(it.first.contentId) }
+            .filterNot { watchedIds.contains(it.first.contentId) || dislikedIds.contains(it.first.contentId) }
             .map { (item, secTitle) ->
-                var score = (item.score.toDoubleOrNull() ?: 6.5) * 1.4
+                var score = (item.score.toDoubleOrNull() ?: 6.5) * 1.3
                 val normText = normalize("${item.title} $secTitle")
                 for ((tok, w) in affinityTokens) {
-                    if (normText.contains(tok)) score += w * 3.0
+                    if (normText.contains(tok)) score += w * 2.2
+                }
+                for (b in inferBuckets(normText)) {
+                    score += (preferredBuckets[b] ?: 0.0) * 3.5
                 }
                 if (item.isSeries == prefersSeries) score += 1.2
                 val yr = item.year.toIntOrNull() ?: 0
                 if (yr >= 2024) score += 1.5
                 if (favIds.contains(item.contentId)) score += 2.0
-                item to score
+                // Gentle deterministic daily jitter so "Para ti" rotates fresh picks every day
+                val jitter = (((item.contentId.hashCode() xor daySeed) and 0xFF) / 255.0) * 2.6
+                item to (score + jitter)
             }
             .sortedByDescending { it.second }
             .take(14)
             .map { it.first }
 
         if (scored.isEmpty()) return null
-        val title = if (affinityTokens.isNotEmpty()) {
+        val title = if (affinityTokens.isNotEmpty() || preferredBuckets.isNotEmpty()) {
             "✨ IA Para ti • $profileName"
         } else {
             "✨ Selección IA Destacada"
         }
         return CatalogSection(title = title, items = scored)
+    }
+
+    /**
+     * Semantic "También te puede gustar" recommender: matches genre buckets, anime/series type,
+     * franchise/cast/synopsis tokens, year proximity, and rating instead of taking the first 10 items.
+     */
+    fun recommendRelated(
+        detail: MediaDetail,
+        rawSections: List<CatalogSection>,
+        ratings: Map<String, Int> = emptyMap(),
+        limit: Int = 12
+    ): List<MediaItem> {
+        val candidates = rawSections
+            .flatMap { sec -> sec.items.map { it to sec.title } }
+            .distinctBy { it.first.contentId }
+            .filter { it.first.contentId != detail.contentId && ratings[it.first.contentId] != -1 }
+
+        if (candidates.isEmpty()) return emptyList()
+
+        val detailBuckets = inferBuckets("${detail.title} ${detail.genres} ${detail.description}")
+        val detailIsAnime = isLikelyAnime(
+            MediaItem(detail.contentId, detail.title, detail.posterUrl, isSeries = detail.isSeries, source = detail.source),
+            detail.genres
+        )
+        val stopWords = setOf("the", "los", "las", "del", "una", "uno", "con", "por", "para", "que", "como", "temporada", "season", "pelicula", "serie")
+        val titleTokens = normalize(detail.title)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 && !stopWords.contains(it) }
+            .toSet()
+        val detailYear = detail.year.take(4).toIntOrNull() ?: 0
+
+        return candidates
+            .map { (item, secTitle) ->
+                var score = (item.score.toDoubleOrNull() ?: 6.0) * 1.1
+                val normCand = normalize("${item.title} $secTitle")
+                val candIsAnime = isLikelyAnime(item, secTitle)
+
+                // Strong format & category alignment
+                if (item.isSeries == detail.isSeries) score += 6.0 else score -= 4.0
+                if (candIsAnime == detailIsAnime) score += 8.0 else score -= 10.0
+
+                // Genre bucket similarity
+                val candBuckets = inferBuckets(normCand)
+                val sharedBuckets = detailBuckets.intersect(candBuckets).size
+                score += sharedBuckets * 12.0
+
+                // Franchise / title overlap (e.g. John Wick -> John Wick 2, Spider-Man -> Spider-Verse)
+                val sharedTokens = titleTokens.count { normCand.contains(it) }
+                score += sharedTokens * 14.0
+
+                // Year proximity
+                val candYear = item.year.take(4).toIntOrNull() ?: 0
+                if (detailYear > 0 && candYear > 0 && kotlin.math.abs(detailYear - candYear) <= 4) {
+                    score += 2.5
+                }
+                if (ratings[item.contentId] == 1) score += 3.0
+
+                item to score
+            }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
     }
 
     /**
