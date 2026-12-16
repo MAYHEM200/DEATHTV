@@ -70,7 +70,8 @@ data class ProfileData(
 data class CloudSyncConfig(
     val githubToken: String = "",
     val gistId: String = "",
-    val lastSyncedAt: Long = 0L
+    val lastSyncedAt: Long = 0L,
+    val firebaseSyncCode: String = ""
 )
 
 class ProfileStore(
@@ -511,7 +512,8 @@ class ProfileStore(
         return CloudSyncConfig(
             githubToken = c.optString("githubToken", ""),
             gistId = c.optString("gistId", ""),
-            lastSyncedAt = c.optLong("lastSyncedAt", 0L)
+            lastSyncedAt = c.optLong("lastSyncedAt", 0L),
+            firebaseSyncCode = c.optString("firebaseSyncCode", "")
         )
     }
 
@@ -521,6 +523,7 @@ class ProfileStore(
             put("githubToken", config.githubToken.trim())
             put("gistId", config.gistId.trim())
             put("lastSyncedAt", config.lastSyncedAt)
+            put("firebaseSyncCode", config.firebaseSyncCode.trim().uppercase())
         }
         rootJson.put("cloudSync", c)
         save()

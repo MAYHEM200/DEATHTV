@@ -165,6 +165,7 @@ fun TvPlayerScreen(
     jamRoom: JamRoomState? = null,
     onJamHostSync: ((isPlaying: Boolean, positionMs: Long, speed: Float, force: Boolean) -> Unit)? = null,
     onJamSendChat: ((text: String, isReaction: Boolean) -> Unit)? = null,
+    screensaverItems: List<com.xupertv.androidtv.data.model.MediaItem> = emptyList(),
     onBack: (positionMs: Long, durationMs: Long) -> Unit
 ) {
     val context = LocalContext.current
@@ -1984,6 +1985,117 @@ fun TvPlayerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Protector de Pantalla "Modo Cine" al pausar > 3 minutos
+        var showPauseScreensaver by remember { mutableStateOf(false) }
+        LaunchedEffect(isPlaying, stream.url) {
+            if (isPlaying) {
+                showPauseScreensaver = false
+            } else {
+                delay(180_000L)
+                if (!isPlaying) {
+                    showPauseScreensaver = true
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = showPauseScreensaver,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val pool = remember(screensaverItems, stream.title) {
+                screensaverItems.filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
+            }
+            var idx by remember { mutableIntStateOf(0) }
+            var clockStr by remember { mutableStateOf("") }
+            LaunchedEffect(Unit) {
+                val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                while (true) {
+                    clockStr = fmt.format(java.util.Date())
+                    delay(10_000L)
+                    if (pool.isNotEmpty()) idx = (idx + 1) % pool.size
+                }
+            }
+            val currentItem = pool.getOrNull(idx)
+            val imgUrl = currentItem?.backdropUrl?.ifBlank { currentItem.posterUrl }.orEmpty()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF050508))
+                    .focusable()
+                    .clickable {
+                        showPauseScreensaver = false
+                        showOverlay = true
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown) {
+                            showPauseScreensaver = false
+                            showOverlay = true
+                            true
+                        } else false
+                    }
+            ) {
+                if (imgUrl.isNotBlank()) {
+                    coil.compose.AsyncImage(
+                        model = imgUrl,
+                        contentDescription = currentItem?.title,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        alpha = 0.65f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color(0x55000000), Color(0xCC050508))
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 36.dp, vertical = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = currentItem?.title ?: stream.title,
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    if (currentItem != null) {
+                        Text(
+                            text = listOfNotNull(
+                                currentItem.year.takeIf { it.isNotBlank() },
+                                currentItem.score.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                            ).joinToString("  •  "),
+                            color = XuperColors.GoldHighlight,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Modo Cine • Presiona cualquier tecla o toca la pantalla para volver",
+                        color = XuperColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                if (clockStr.isNotBlank()) {
+                    Text(
+                        text = clockStr,
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Light,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(horizontal = 32.dp, vertical = 24.dp)
+                    )
                 }
             }
         }

@@ -7,9 +7,15 @@ import com.xupertv.androidtv.data.model.LiveChannel
 import com.xupertv.androidtv.data.model.MediaDetail
 import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
+import com.xupertv.androidtv.data.provider.AddonManager
+import com.xupertv.androidtv.data.provider.AniListClient
+import com.xupertv.androidtv.data.provider.InstalledAddon
+import com.xupertv.androidtv.data.provider.InternetArchiveClient
 import com.xupertv.androidtv.data.provider.JikanClient
 import com.xupertv.androidtv.data.provider.MagisClient
 import com.xupertv.androidtv.data.provider.MovieZoneClient
+import com.xupertv.androidtv.data.provider.PipedClient
+import com.xupertv.androidtv.data.provider.PlutoTvClient
 import com.xupertv.androidtv.data.provider.TigreArgentinaClient
 import com.xupertv.androidtv.data.provider.TmdbClient
 import com.xupertv.androidtv.data.provider.TvPlusClient
@@ -36,40 +42,64 @@ class XuperRepository(context: Context) {
     private val tigreAr = TigreArgentinaClient()
     private val tmdb = TmdbClient()
     private val jikan = JikanClient()
+    private val pluto = PlutoTvClient()
+    private val archive = InternetArchiveClient()
+    private val aniList = AniListClient()
+    private val piped = PipedClient()
+    val addonManager = AddonManager(context.applicationContext)
 
-    suspend fun getHome(root: String): List<CatalogSection> {
+    suspend fun getHome(root: String): List<CatalogSection> = coroutineScope {
         val raw = try {
             val sections = magis.home(root)
             if (sections.isNotEmpty()) sections else movieZone.browse(root)
         } catch (_: Exception) {
             movieZone.browse(root)
         }
-        return com.xupertv.androidtv.data.ai.SmartCuratorEngine.enforceTabPurity(root, raw)
+        val curated = com.xupertv.androidtv.data.ai.SmartCuratorEngine.enforceTabPurity(root, raw).toMutableList()
+        when (root.lowercase()) {
+            "anime" -> {
+                val airing = runCatching { aniList.fetchAiringToday(18) }.getOrDefault(emptyList())
+                if (airing.isNotEmpty()) {
+                    curated.add(0, CatalogSection("AniList • Estrenos de Hoy", airing))
+                }
+            }
+            "movies" -> {
+                val classics = runCatching { archive.fetchClassics(rows = 18) }.getOrDefault(emptyList())
+                if (classics.isNotEmpty()) {
+                    curated.add(CatalogSection("Cine Clásico • Archive.org", classics))
+                }
+            }
+        }
+        // Append installed Stremio-compatible Addon catalogs on movies/series tabs
+        if (root.lowercase() in listOf("movies", "series")) {
+            val installed = addonManager.getAddons()
+            for (addon in installed.take(3)) {
+                val items = runCatching { addonManager.fetchCatalogItems(addon, 16) }.getOrDefault(emptyList())
+                if (items.isNotEmpty()) {
+                    curated.add(CatalogSection("Addon • ${addon.name}", items))
+                }
+            }
+        }
+        curated
     }
 
     suspend fun search(query: String): List<MediaItem> = coroutineScope {
         val q = query.trim()
         if (q.isBlank()) return@coroutineScope emptyList()
-        val magisJob = async {
-            try {
-                magis.search(q)
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
-        val mzJob = async {
-            try {
-                movieZone.search(q)
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
+        val magisJob = async { runCatching { magis.search(q) }.getOrDefault(emptyList()) }
+        val mzJob = async { runCatching { movieZone.search(q) }.getOrDefault(emptyList()) }
+        val archiveJob = async { runCatching { archive.fetchClassics(q, rows = 8) }.getOrDefault(emptyList()) }
+        val pipedJob = async { runCatching { piped.searchVideos("$q trailer español", limit = 6) }.getOrDefault(emptyList()) }
+        val addonJob = async { runCatching { addonManager.searchAll(q) }.getOrDefault(emptyList()) }
         val mRes = magisJob.await()
         val mzRes = mzJob.await()
+        val aRes = archiveJob.await()
+        val pRes = pipedJob.await()
+        val adRes = addonJob.await()
         val seenKeys = HashSet<String>()
         val merged = mutableListOf<MediaItem>()
-        for (item in mRes + mzRes) {
-            val normKey = "${item.title.lowercase().replace(Regex("\\(\\d{4}\\)"), "").trim()}_${item.isSeries}"
+        for (item in mRes + mzRes + adRes + aRes + pRes) {
+            val normKey = "${item.title.lowercase().replace(Regex("\\(\\d{4}\\)"), "").trim()}_${item.isSeries}_${item.source}"
             if (seenKeys.add(normKey)) {
                 merged.add(item)
             }
@@ -100,10 +130,40 @@ class XuperRepository(context: Context) {
     }
 
     suspend fun getDetail(item: MediaItem): MediaDetail {
-        val raw = if (item.source == "moviezone" || item.contentId.startsWith("mz_")) {
-            movieZone.detail(item)
-        } else {
-            magis.detail(item.contentId, item.isSeries)
+        val raw = when {
+            item.source == "archive" || item.contentId.startsWith("ia_") -> archive.detail(item)
+            item.source == "addon" || item.contentId.startsWith("addon_") -> addonManager.detail(item.contentId, item)
+            item.source == "piped" || item.contentId.startsWith("piped_") -> MediaDetail(
+                contentId = item.contentId,
+                title = item.title,
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl,
+                description = "Video / Tráiler vía Piped (YouTube sin anuncios).",
+                score = "YT",
+                year = item.year,
+                duration = "",
+                genres = "Tráilers & Videos",
+                cast = "",
+                isSeries = false,
+                source = "piped"
+            )
+            item.source == "anilist" || item.contentId.startsWith("al_") -> {
+                val clean = item.title.replace(Regex("\\s*\\(Ep\\s*\\d+\\)\\s*$", RegexOption.IGNORE_CASE), "").trim()
+                val match = runCatching { magis.search(clean).firstOrNull() }.getOrNull()
+                    ?: runCatching { movieZone.search(clean).firstOrNull() }.getOrNull()
+                if (match != null) {
+                    if (match.source == "moviezone") movieZone.detail(match) else magis.detail(match.contentId, match.isSeries)
+                } else {
+                    MediaDetail(
+                        contentId = item.contentId, title = clean, posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl, description = "Estreno reciente en AniList.",
+                        score = item.score, year = item.year, duration = "", genres = "Anime",
+                        cast = "", isSeries = true, source = "anilist"
+                    )
+                }
+            }
+            item.source == "moviezone" || item.contentId.startsWith("mz_") -> movieZone.detail(item)
+            else -> magis.detail(item.contentId, item.isSeries)
         }
         val withTmdb = runCatching { tmdb.enrichIfNeeded(raw) }.getOrDefault(raw)
         return runCatching { jikan.enrichIfNeeded(withTmdb) }.getOrDefault(withTmdb)
@@ -134,6 +194,15 @@ class XuperRepository(context: Context) {
         source: String = "magis",
         episodeNumber: Int = 1
     ): ResolvedStream {
+        if (source == "archive" || contentId.startsWith("ia_")) {
+            return archive.resolveVod(contentId, title)
+        }
+        if (source == "piped" || contentId.startsWith("piped_")) {
+            return piped.resolveVideo(contentId, title)
+        }
+        if (source == "addon" || contentId.startsWith("addon_")) {
+            return addonManager.resolveStream(contentId, title)
+        }
         if (source == "moviezone" || contentId.startsWith("mz_")) {
             return try {
                 movieZone.resolve(contentId, title)
@@ -196,7 +265,11 @@ class XuperRepository(context: Context) {
         "iptv_latam" to ("Español / Latam" to "https://iptv-org.github.io/iptv/languages/spa.m3u"),
         "iptv_co" to ("Colombia" to "https://iptv-org.github.io/iptv/countries/co.m3u"),
         "iptv_mx" to ("México" to "https://iptv-org.github.io/iptv/countries/mx.m3u"),
+        "iptv_cl" to ("Chile" to "https://iptv-org.github.io/iptv/countries/cl.m3u"),
+        "iptv_pe" to ("Perú" to "https://iptv-org.github.io/iptv/countries/pe.m3u"),
         "iptv_es" to ("España" to "https://iptv-org.github.io/iptv/countries/es.m3u"),
+        "iptv_us" to ("USA / Inglés" to "https://iptv-org.github.io/iptv/countries/us.m3u"),
+        "tdt_es" to ("TDT España" to "https://www.tdtchannels.com/lists/tv.m3u"),
         "iptv_movies" to ("Cine y Series 24/7" to "https://iptv-org.github.io/iptv/categories/movies.m3u"),
         "iptv_sports" to ("Deportes Mundial" to "https://iptv-org.github.io/iptv/categories/sports.m3u"),
         "iptv_kids" to ("Infantil 24/7" to "https://iptv-org.github.io/iptv/categories/kids.m3u"),
@@ -206,6 +279,7 @@ class XuperRepository(context: Context) {
 
     suspend fun getLiveCategories(): List<LiveCategory> {
         val extras = listOf(
+            LiveCategory("pluto_live", "Pluto TV (Gratis HD)"),
             LiveCategory("fb_tvplus", "Deportes TvPlus"),
             LiveCategory("fb_ar_tigre_all", "Argentina (Tigre)")
         ) + builtInM3uCategories.map { (id, pair) -> LiveCategory(id, pair.first) }
@@ -233,6 +307,7 @@ class XuperRepository(context: Context) {
                 }
         }
         return when (categoryId) {
+            "pluto_live" -> pluto.fetchLiveChannels()
             "fb_tvplus" -> TvPlusClient.CHANNELS
             "fb_ar_tigre_all" -> tigreAr.getArgentinaChannels()
             else -> try {

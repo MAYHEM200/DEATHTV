@@ -269,6 +269,7 @@ fun XuperTvApp(
                             jamRoom = state.jamRoom,
                             onJamHostSync = { playing, pos, spd, force -> vm.pushJamHostState(playing, pos, spd, force) },
                             onJamSendChat = { txt, isReact -> vm.sendJamChat(txt, isReact) },
+                            screensaverItems = (state.profileData.favorites + state.sections.flatMap { it.items }).distinctBy { it.contentId }.take(15),
                             onBack = { pos, dur -> vm.closePlayer(pos, dur) }
                         )
                     }
@@ -362,6 +363,9 @@ fun XuperTvApp(
                             onSyncCloudNow = { vm.syncCloudNow(silent = false) },
                             onToggleLanSync = { vm.toggleLanSyncServer() },
                             onSyncLanPeer = { vm.syncWithLanPeer(it) },
+                            onSyncFirebaseCode = { code, pin -> vm.syncWithFirebaseCode(code, pin) },
+                            onInstallAddon = { vm.installAddon(it) },
+                            onRemoveAddon = { vm.removeAddon(it) },
                             onJoinJam = { vm.joinJamRoom(it) },
                             onSelectProfile = { vm.selectProfile(it) },
                             onCreateProfile = { name, color, isKids, pin, style -> vm.createProfile(name, color, isKids, pin, style) },
@@ -426,6 +430,9 @@ private fun MainShell(
     onSyncCloudNow: () -> Unit,
     onToggleLanSync: () -> Unit,
     onSyncLanPeer: (String) -> Unit,
+    onSyncFirebaseCode: (String, String) -> Unit,
+    onInstallAddon: (String) -> Unit,
+    onRemoveAddon: (String) -> Unit,
     onJoinJam: (String) -> Unit,
     onSelectProfile: (UserProfile) -> Unit,
     onCreateProfile: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
@@ -586,6 +593,10 @@ private fun MainShell(
                 onSyncCloudNow = onSyncCloudNow,
                 onToggleLanSync = onToggleLanSync,
                 onSyncLanPeer = onSyncLanPeer,
+                onSyncFirebaseCode = onSyncFirebaseCode,
+                installedAddons = state.installedAddons,
+                onInstallAddon = onInstallAddon,
+                onRemoveAddon = onRemoveAddon,
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
                 onCheckUpdates = onCheckUpdates,

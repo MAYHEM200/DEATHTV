@@ -1,8 +1,11 @@
 package com.xupertv.androidtv.data.sync
 
+import com.xupertv.androidtv.data.jam.JamSessionManager
 import com.xupertv.androidtv.data.network.XuperHttpClient
 import com.xupertv.androidtv.data.profile.CloudSyncConfig
 import com.xupertv.androidtv.data.profile.ProfileStore
+import java.security.MessageDigest
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -223,6 +226,89 @@ class CloudSyncManager(private val profileStore: ProfileStore) {
             null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun sha256Hex(raw: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun generateSyncCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return "DTV" + buildString(4) { repeat(4) { append(chars[Random.nextInt(chars.length)]) } }
+    }
+
+    /**
+     * Firebase Realtime DB Cloud Sync using a short Code + 4-digit PIN (zero accounts required).
+     * - If codeInput is blank, generates a new short code (e.g. DTV4829) and uploads all profiles.
+     * - If codeInput is provided, verifies the PIN hash, merges remote profiles/favorites/history,
+     *   and pushes the unified snapshot back to Firebase.
+     */
+    suspend fun syncWithFirebaseCode(codeInput: String, pinInput: String): SyncResult = withContext(Dispatchers.IO) {
+        val pin = pinInput.trim()
+        if (pin.length < 4) {
+            return@withContext SyncResult(false, "Ingresa un PIN de al menos 4 dígitos para proteger tu nube.")
+        }
+        val cleanCode = codeInput.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val code = cleanCode.ifBlank { generateSyncCode() }
+        val pinHash = sha256Hex("dtv_sync:$code:$pin")
+        val url = "${JamSessionManager.DEFAULT_RTDB_URL}/cloud_sync/$code.json"
+
+        try {
+            var pulledProfiles = 0
+            val getReq = Request.Builder().url(url).get().build()
+            client.newCall(getReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext SyncResult(false, "Error conectando con Firebase Nube (HTTP ${resp.code}).")
+                }
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.isNotBlank() && body != "null") {
+                    val obj = JSONObject(body)
+                    val remotePinHash = obj.optString("pinHash", "")
+                    if (remotePinHash.isNotBlank() && remotePinHash != pinHash) {
+                        return@withContext SyncResult(false, "PIN incorrecto para el código $code.")
+                    }
+                    val payload = obj.optString("payload", "")
+                    if (payload.isNotBlank()) {
+                        pulledProfiles = profileStore.mergeFromRemoteJson(payload)
+                    }
+                } else if (cleanCode.isNotBlank()) {
+                    // New code chosen by user or not found yet — we will create it below on push
+                }
+            }
+
+            val pushObj = JSONObject().apply {
+                put("pinHash", pinHash)
+                put("updatedAt", System.currentTimeMillis())
+                put("payload", profileStore.exportRawJson())
+            }.toString()
+
+            val putReq = Request.Builder()
+                .url(url)
+                .put(pushObj.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(putReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext SyncResult(false, "No se pudo guardar en Firebase Nube (HTTP ${resp.code}).")
+                }
+            }
+
+            val cur = profileStore.getCloudSyncConfig()
+            profileStore.saveCloudSyncConfig(
+                cur.copy(
+                    firebaseSyncCode = code,
+                    lastSyncedAt = System.currentTimeMillis()
+                )
+            )
+            val msg = if (pulledProfiles > 0) {
+                "✓ Nube Firebase sincronizada ($code • $pulledProfiles perfiles fusionados)"
+            } else {
+                "✓ Nube Firebase activa • Tu código es: $code"
+            }
+            SyncResult(true, msg, gistId = code)
+        } catch (e: Exception) {
+            SyncResult(false, "Error de red en Firebase Nube: ${e.message ?: "desconocido"}")
         }
     }
 }

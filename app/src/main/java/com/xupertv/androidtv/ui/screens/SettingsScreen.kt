@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import com.xupertv.androidtv.data.profile.CloudSyncConfig
 import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.UserProfile
+import com.xupertv.androidtv.data.provider.InstalledAddon
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.ui.theme.AppThemePreset
 import com.xupertv.androidtv.ui.theme.LocalDeviceUiMode
@@ -98,6 +99,10 @@ fun SettingsScreen(
     onSyncCloudNow: () -> Unit = {},
     onToggleLanSync: () -> Unit = {},
     onSyncLanPeer: (String) -> Unit = {},
+    onSyncFirebaseCode: (code: String, pin: String) -> Unit = { _, _ -> },
+    installedAddons: List<InstalledAddon> = emptyList(),
+    onInstallAddon: (String) -> Unit = {},
+    onRemoveAddon: (String) -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onCheckUpdates: () -> Unit = {},
@@ -463,9 +468,69 @@ fun SettingsScreen(
         item {
             var tokenInput by remember(cloudSyncConfig.githubToken) { mutableStateOf(cloudSyncConfig.githubToken) }
             var gistInput by remember(cloudSyncConfig.gistId) { mutableStateOf(cloudSyncConfig.gistId) }
+            var fbCodeInput by remember(cloudSyncConfig.firebaseSyncCode) { mutableStateOf(cloudSyncConfig.firebaseSyncCode) }
+            var fbPinInput by remember { mutableStateOf("") }
             var lanPeerInput by remember { mutableStateOf("") }
 
             SettingsCard("Sincronización Multi-Dispositivo (TV ↔ Celular)") {
+                Text(
+                    text = "Modo Nube Firebase (código corto + PIN): crea o ingresa tu código (ej. DTV4829) y un PIN de 4 dígitos para sincronizar perfiles, Mi Lista e historial entre TV y celular al instante.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = fbCodeInput,
+                        onValueChange = { fbCodeInput = it.uppercase().take(10) },
+                        singleLine = true,
+                        placeholder = { Text("Código (vacío = crear nuevo)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(210.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    OutlinedTextField(
+                        value = fbPinInput,
+                        onValueChange = { fbPinInput = it.filter { c -> c.isDigit() }.take(6) },
+                        singleLine = true,
+                        placeholder = { Text("PIN (4+ dígitos)", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (!isSyncingCloud) onSyncFirebaseCode(fbCodeInput, fbPinInput) }),
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(160.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    TvFocusButton(
+                        onClick = { if (!isSyncingCloud) onSyncFirebaseCode(fbCodeInput, fbPinInput) },
+                        containerColor = XuperColors.GoldPrimary
+                    ) {
+                        Text(
+                            if (isSyncingCloud) "Sincronizando..." else if (fbCodeInput.isBlank()) "Crear Código Nube" else "Sincronizar Firebase",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (cloudSyncConfig.firebaseSyncCode.isNotBlank()) {
+                    Text(
+                        text = "Código vinculado en este dispositivo: ${cloudSyncConfig.firebaseSyncCode}",
+                        color = Color(0xFF46D369),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = "Modo Wi-Fi Local (sin cuentas): activa el servidor en tu TV e ingresa su IP en tu celular para fusionar historial por episodio y Mi Lista.",
                     color = XuperColors.TextSecondary,
@@ -707,6 +772,76 @@ fun SettingsScreen(
                                 containerColor = XuperColors.GoldBadgeBg
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = XuperColors.GoldHighlight)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3b. JSON Addons Engine (Stremio-compatible manifest.json)
+        item {
+            var addonUrlInput by remember { mutableStateOf("") }
+            SettingsCard("Motor de Addons JSON (Catálogos Externos)") {
+                Text(
+                    text = "Conecta addons compatibles (manifest.json) para sumar más catálogos y servidores sin actualizar la app.",
+                    color = XuperColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = addonUrlInput,
+                        onValueChange = { addonUrlInput = it },
+                        singleLine = true,
+                        placeholder = { Text("https://.../manifest.json", color = XuperColors.TextMuted, fontSize = 12.sp) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (addonUrlInput.isNotBlank()) {
+                                onInstallAddon(addonUrlInput)
+                                addonUrlInput = ""
+                            }
+                        }),
+                        modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.width(340.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = XuperColors.TextPrimary,
+                            unfocusedTextColor = XuperColors.TextPrimary,
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = XuperColors.BorderSubtle
+                        )
+                    )
+                    TvFocusButton(
+                        onClick = {
+                            if (addonUrlInput.isNotBlank()) {
+                                onInstallAddon(addonUrlInput)
+                                addonUrlInput = ""
+                            }
+                        },
+                        containerColor = XuperColors.GoldPrimary
+                    ) {
+                        Text("Instalar Addon", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (installedAddons.isNotEmpty()) {
+                    installedAddons.forEach { addon ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(XuperColors.SurfaceCard, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(addon.name, color = XuperColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(addon.baseUrl, color = XuperColors.TextMuted, fontSize = 12.sp, maxLines = 1)
+                            }
+                            TvFocusButton(
+                                onClick = { onRemoveAddon(addon.id) },
+                                containerColor = XuperColors.GoldBadgeBg
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Eliminar Addon", tint = XuperColors.GoldHighlight)
                             }
                         }
                     }

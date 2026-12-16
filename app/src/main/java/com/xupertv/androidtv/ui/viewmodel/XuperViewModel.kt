@@ -26,6 +26,7 @@ import com.xupertv.androidtv.data.profile.ProfileData
 import com.xupertv.androidtv.data.profile.ProfileStore
 import com.xupertv.androidtv.data.profile.UserProfile
 import com.xupertv.androidtv.data.profile.WatchHistoryEntry
+import com.xupertv.androidtv.data.provider.InstalledAddon
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.data.repository.XuperRepository
 import com.xupertv.androidtv.data.sync.CloudSyncManager
@@ -146,6 +147,7 @@ data class XuperUiState(
     val cloudSyncConfig: CloudSyncConfig = CloudSyncConfig(),
     val isSyncingCloud: Boolean = false,
     val lanSyncAddress: String? = null,
+    val installedAddons: List<InstalledAddon> = emptyList(),
     val heroPreviewStream: ResolvedStream? = null,
     val heroPreviewContentId: String? = null,
     val jamRoom: JamRoomState? = null,
@@ -164,7 +166,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         XuperUiState(
             profiles = profileStore.getProfiles(),
             cloudSyncConfig = profileStore.getCloudSyncConfig(),
-            downloads = downloadManager.downloads.value
+            downloads = downloadManager.downloads.value,
+            installedAddons = repo.addonManager.getAddons()
         )
     )
     val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
@@ -1670,6 +1673,71 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             if (refreshedActive?.isKids == true && _uiState.value.selectedTab != NavTab.KIDS) {
                 selectTab(NavTab.KIDS)
             }
+        }
+    }
+
+    fun syncWithFirebaseCode(code: String, pin: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingCloud = true, settingsStatus = "Sincronizando con Firebase Nube...") }
+            val res = cloudSyncManager.syncWithFirebaseCode(code, pin)
+            val activePid = _uiState.value.activeProfile?.id
+            val syncRead = withContext(Dispatchers.IO) {
+                SyncReadResult(
+                    profiles = profileStore.getProfiles(),
+                    data = if (activePid != null) profileStore.getProfileData(activePid) else _uiState.value.profileData,
+                    config = profileStore.getCloudSyncConfig()
+                )
+            }
+            val refreshedActive = activePid?.let { id -> syncRead.profiles.firstOrNull { it.id == id } }
+            if (activePid != null) {
+                TvSoundFx.enabled = syncRead.data.uiSoundsEnabled
+                XuperColors.applyPreset(AppThemePreset.fromId(syncRead.data.themePresetId))
+            }
+            _uiState.update {
+                it.copy(
+                    isSyncingCloud = false,
+                    profiles = syncRead.profiles,
+                    activeProfile = refreshedActive ?: it.activeProfile,
+                    profileData = syncRead.data,
+                    cloudSyncConfig = syncRead.config,
+                    settingsStatus = res.message
+                )
+            }
+            if (refreshedActive?.isKids == true && _uiState.value.selectedTab != NavTab.KIDS) {
+                selectTab(NavTab.KIDS)
+            }
+        }
+    }
+
+    fun installAddon(manifestUrl: String) {
+        if (manifestUrl.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(settingsStatus = "Instalando Addon...") }
+            val res = repo.addonManager.installAddon(manifestUrl)
+            res.onSuccess { addon ->
+                catalogCache.clear()
+                _uiState.update {
+                    it.copy(
+                        installedAddons = repo.addonManager.getAddons(),
+                        settingsStatus = "✓ Addon instalado: ${addon.name}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(settingsStatus = "Error al instalar Addon: ${err.message ?: "URL inválida"}")
+                }
+            }
+        }
+    }
+
+    fun removeAddon(id: String) {
+        repo.addonManager.removeAddon(id)
+        catalogCache.clear()
+        _uiState.update {
+            it.copy(
+                installedAddons = repo.addonManager.getAddons(),
+                settingsStatus = "Addon eliminado."
+            )
         }
     }
 
