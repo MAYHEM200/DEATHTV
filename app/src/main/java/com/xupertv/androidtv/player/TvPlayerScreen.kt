@@ -236,19 +236,19 @@ fun TvPlayerScreen(
     }
 
     var urlIndex by remember(stream) { mutableIntStateOf(0) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isPlaying by remember(stream) { mutableStateOf(true) }
+    var isBuffering by remember(stream) { mutableStateOf(true) }
+    var errorMessage by remember(stream) { mutableStateOf<String?>(null) }
     var showOverlay by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
     var showTracksPanel by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember(stream) { mutableLongStateOf(0L) }
+    var durationMs by remember(stream) { mutableLongStateOf(0L) }
     var speedIndex by remember { mutableIntStateOf(1) }
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var qualityBadge by remember(stream) { mutableStateOf(if (stream.isHls) "HLS" else "HD") }
-    var audioTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
-    var textTracks by remember { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var audioTracks by remember(stream) { mutableStateOf<List<SelectableTrack>>(emptyList()) }
+    var textTracks by remember(stream) { mutableStateOf<List<SelectableTrack>>(emptyList()) }
     var showNextEpPrompt by remember(stream) { mutableStateOf(false) }
     var nextEpCountdown by remember(stream) { mutableIntStateOf(10) }
     var nextEpDismissed by remember(stream) { mutableStateOf(false) }

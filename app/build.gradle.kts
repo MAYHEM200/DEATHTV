@@ -11,8 +11,8 @@ android {
     applicationId = "com.deathtv.androidtv"
     minSdk = 24
     targetSdk = 37
-    versionCode = 21
-    versionName = "4.5.1"
+    versionCode = 22
+    versionName = "4.5.2"
   }
 
   buildTypes {
