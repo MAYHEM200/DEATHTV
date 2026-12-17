@@ -64,9 +64,19 @@ class XuperRepository(context: Context) {
                 }
             }
             "movies" -> {
-                val classics = runCatching { archive.fetchClassics(rows = 18) }.getOrDefault(emptyList())
+                val trending = runCatching { tmdb.fetchTrending("movie", 18) }.getOrDefault(emptyList())
+                if (trending.isNotEmpty()) {
+                    curated.add(0, CatalogSection("Tendencias Mundiales • Películas", trending))
+                }
+                val classics = runCatching { archive.fetchClassics(rows = 16) }.getOrDefault(emptyList())
                 if (classics.isNotEmpty()) {
                     curated.add(CatalogSection("Cine Clásico • Archive.org", classics))
+                }
+            }
+            "series" -> {
+                val trendingTv = runCatching { tmdb.fetchTrending("tv", 18) }.getOrDefault(emptyList())
+                if (trendingTv.isNotEmpty()) {
+                    curated.add(0, CatalogSection("Tendencias Mundiales • Series", trendingTv))
                 }
             }
         }
@@ -147,6 +157,26 @@ class XuperRepository(context: Context) {
                 isSeries = false,
                 source = "piped"
             )
+            item.source == "tmdb" || item.contentId.startsWith("tmdb_") -> {
+                val match = runCatching {
+                    magis.search(item.title).firstOrNull { it.isSeries == item.isSeries }
+                        ?: magis.search(item.title).firstOrNull()
+                }.getOrNull() ?: runCatching {
+                    movieZone.search(item.title).firstOrNull { it.isSeries == item.isSeries }
+                        ?: movieZone.search(item.title).firstOrNull()
+                }.getOrNull()
+                if (match != null) {
+                    if (match.source == "moviezone") movieZone.detail(match) else magis.detail(match.contentId, match.isSeries)
+                } else {
+                    MediaDetail(
+                        contentId = item.contentId, title = item.title, posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl, description = "Título en tendencia global (TMDB). Prueba buscarlo por nombre alternativo si no hay servidor aún.",
+                        score = item.score, year = item.year, duration = "",
+                        genres = if (item.isSeries) "Serie • Tendencia" else "Película • Tendencia",
+                        cast = "", isSeries = item.isSeries, source = "tmdb"
+                    )
+                }
+            }
             item.source == "anilist" || item.contentId.startsWith("al_") -> {
                 val clean = item.title.replace(Regex("\\s*\\(Ep\\s*\\d+\\)\\s*$", RegexOption.IGNORE_CASE), "").trim()
                 val match = runCatching { magis.search(clean).firstOrNull() }.getOrNull()
@@ -270,6 +300,7 @@ class XuperRepository(context: Context) {
         "iptv_es" to ("España" to "https://iptv-org.github.io/iptv/countries/es.m3u"),
         "iptv_us" to ("USA / Inglés" to "https://iptv-org.github.io/iptv/countries/us.m3u"),
         "tdt_es" to ("TDT España" to "https://www.tdtchannels.com/lists/tv.m3u"),
+        "freetv_fast" to ("Free-TV / FAST Mundial" to "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"),
         "iptv_movies" to ("Cine y Series 24/7" to "https://iptv-org.github.io/iptv/categories/movies.m3u"),
         "iptv_sports" to ("Deportes Mundial" to "https://iptv-org.github.io/iptv/categories/sports.m3u"),
         "iptv_kids" to ("Infantil 24/7" to "https://iptv-org.github.io/iptv/categories/kids.m3u"),

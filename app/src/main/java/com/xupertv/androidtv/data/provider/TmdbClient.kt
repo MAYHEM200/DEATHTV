@@ -1,6 +1,7 @@
 package com.xupertv.androidtv.data.provider
 
 import com.xupertv.androidtv.data.model.MediaDetail
+import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.network.XuperHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -173,5 +174,53 @@ class TmdbClient {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Fetches TMDB weekly trending movies ("movie") or series ("tv") in Spanish (es-MX).
+     */
+    suspend fun fetchTrending(mediaType: String, limit: Int = 18): List<MediaItem> = withContext(Dispatchers.IO) {
+        val type = if (mediaType == "tv") "tv" else "movie"
+        val url = "$BASE_URL/trending/$type/week?api_key=$API_KEY&language=es-MX"
+        val req = Request.Builder().url(url).get().build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                    ?: return@withContext emptyList()
+                val out = mutableListOf<MediaItem>()
+                for (i in 0 until minOf(arr.length(), limit)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optInt("id", 0)
+                    val title = o.optString(if (type == "tv") "name" else "title").trim()
+                    if (id == 0 || title.isBlank()) continue
+                    // Skip Japanese animation from Movies/Series trending so Anime stays in Anime tab
+                    val origLang = o.optString("original_language", "")
+                    val genres = o.optJSONArray("genre_ids")
+                    val isAnim = genres != null && (0 until genres.length()).any { genres.optInt(it) == 16 }
+                    if (origLang == "ja" && isAnim) continue
+
+                    val posterPath = o.optString("poster_path", "")
+                    val backdropPath = o.optString("backdrop_path", "")
+                    if (posterPath.isBlank()) continue
+                    val vote = o.optDouble("vote_average", 0.0)
+                    val dateStr = o.optString(if (type == "tv") "first_air_date" else "release_date")
+                    out.add(
+                        MediaItem(
+                            contentId = "tmdb_${type}_$id",
+                            title = title,
+                            posterUrl = "$IMG_POSTER$posterPath",
+                            backdropUrl = if (backdropPath.startsWith("/")) "$IMG_BACKDROP$backdropPath" else "$IMG_POSTER$posterPath",
+                            isSeries = (type == "tv"),
+                            score = if (vote > 0.0) String.format(Locale.US, "%.1f", vote) else "",
+                            year = dateStr.take(4),
+                            quality = "HD",
+                            source = "tmdb"
+                        )
+                    )
+                }
+                out
+            }
+        }.getOrDefault(emptyList())
     }
 }
