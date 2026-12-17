@@ -414,23 +414,104 @@ object SmartCuratorEngine {
             .map { it.first }
     }
 
+    private val matchStopWords = setOf(
+        "el", "la", "los", "las", "un", "una", "de", "del", "en", "y", "a", "al",
+        "the", "and", "of", "in", "on", "to", "for", "part", "parte", "movie", "pelicula"
+    )
+
+    private fun cleanCoreTitle(raw: String): String {
+        return normalize(raw)
+            .replace(Regex("""\(\d{4}\)"""), " ")
+            .replace(Regex("""\b(lat|sub|esp|cast|hd|1080p|4k|t\d+)\b"""), " ")
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
     /**
-     * Ranks search results semantically: exact/prefix normalized matches first,
-     * followed by fuzzy token overlap and high IMDb/portal ratings.
+     * Strict title matcher for resolving TMDB / AniList items against playable providers.
+     * Prevents false positives like "Avengers: Doomsday" mapping to "Spidey y los Vengadores".
+     */
+    fun findBestMatch(
+        targetTitle: String,
+        targetYear: String,
+        targetIsSeries: Boolean,
+        candidates: List<MediaItem>
+    ): MediaItem? {
+        val coreTarget = cleanCoreTitle(targetTitle)
+        if (coreTarget.isBlank()) return null
+        val tTokens = coreTarget.split(" ").filter { it.length >= 2 && it !in matchStopWords }.toSet()
+        val tYear = targetYear.take(4).toIntOrNull() ?: 0
+
+        var best: Pair<MediaItem, Double>? = null
+        for (cand in candidates) {
+            if (trailerJunkRegex.containsMatchIn(cand.title)) continue
+            val coreCand = cleanCoreTitle(cand.title)
+            if (coreCand.isBlank()) continue
+            val cTokens = coreCand.split(" ").filter { it.length >= 2 && it !in matchStopWords }.toSet()
+
+            val exactMatch = coreCand == coreTarget
+            val containsMatch = coreCand.contains(coreTarget) || coreTarget.contains(coreCand)
+            val overlap = if (tTokens.isEmpty()) 0 else tTokens.intersect(cTokens).size
+            val coverage = if (tTokens.isEmpty()) 0.0 else overlap.toDouble() / tTokens.size.toDouble()
+            val precision = if (cTokens.isEmpty()) 0.0 else overlap.toDouble() / cTokens.size.toDouble()
+
+            // Reject weak matches: must be exact/containment OR >= 65% coverage with >= 50% precision
+            val isAcceptable = exactMatch ||
+                (containsMatch && kotlin.math.min(coreCand.length, coreTarget.length) >= 5 && precision >= 0.5) ||
+                (coverage >= 0.65 && precision >= 0.5)
+            if (!isAcceptable) continue
+
+            val cYear = cand.year.take(4).toIntOrNull() ?: 0
+            if (tYear > 0 && cYear > 0 && kotlin.math.abs(tYear - cYear) > 2 && !exactMatch) {
+                continue
+            }
+
+            var score = coverage * 60.0 + precision * 30.0
+            if (exactMatch) score += 100.0
+            if (cand.isSeries == targetIsSeries) score += 15.0
+            if (tYear > 0 && cYear == tYear) score += 10.0
+
+            if (best == null || score > best.second) {
+                best = cand to score
+            }
+        }
+        return best?.first
+    }
+
+    /**
+     * Ranks search results semantically: filters out irrelevant noise, prioritizes exact/prefix
+     * matches, demotes trailers/clips, and orders playable Movies/Series/Anime cleanly.
      */
     fun rankSearchResults(query: String, items: List<MediaItem>): List<MediaItem> {
-        val normQ = normalize(query)
-        val qTokens = normQ.split(Regex("\\s+")).filter { it.length >= 2 }
-        return items.sortedByDescending { item ->
-            val normTitle = normalize(item.title)
-            var s = (item.score.toDoubleOrNull() ?: 5.0)
-            if (normTitle == normQ) s += 100.0
-            else if (normTitle.startsWith(normQ)) s += 55.0
-            else if (normTitle.contains(normQ)) s += 30.0
-            val matchedTokens = qTokens.count { normTitle.contains(it) }
-            s += matchedTokens * 12.0
-            if (item.posterUrl.isNotBlank()) s += 4.0
-            s
-        }
+        val normQ = cleanCoreTitle(query)
+        val qTokens = normQ.split(" ").filter { it.length >= 2 && it !in matchStopWords }
+        val allTokens = normQ.split(" ").filter { it.length >= 2 }
+        val activeTokens = qTokens.ifEmpty { allTokens }
+
+        return items
+            .map { item ->
+                val normTitle = cleanCoreTitle(item.title)
+                val matched = activeTokens.count { normTitle.contains(it) }
+                var s = (item.score.toDoubleOrNull() ?: 5.0)
+                if (activeTokens.isNotEmpty() && matched == 0 && !normTitle.contains(normQ)) {
+                    s -= 200.0
+                }
+                if (normTitle == normQ) s += 200.0
+                else if (normTitle.startsWith(normQ)) s += 110.0
+                else if (normTitle.contains(normQ)) s += 65.0
+
+                val coverage = if (activeTokens.isEmpty()) 0.0 else matched.toDouble() / activeTokens.size.toDouble()
+                if (coverage >= 1.0) s += 45.0
+                s += matched * 14.0
+
+                if (trailerJunkRegex.containsMatchIn(item.title)) s -= 150.0
+                if (item.source == "piped") s -= 30.0
+                if (item.source == "archive") s -= 15.0
+                if (item.posterUrl.isNotBlank()) s += 4.0
+                item to s
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 }

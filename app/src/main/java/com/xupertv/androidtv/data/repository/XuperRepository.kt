@@ -109,7 +109,7 @@ class XuperRepository(context: Context) {
         val seenKeys = HashSet<String>()
         val merged = mutableListOf<MediaItem>()
         for (item in mRes + mzRes + adRes + aRes + pRes) {
-            val normKey = "${item.title.lowercase().replace(Regex("\\(\\d{4}\\)"), "").trim()}_${item.isSeries}_${item.source}"
+            val normKey = "${item.title.lowercase().replace(Regex("\\(\\d{4}\\)"), "").trim()}_${item.isSeries}"
             if (seenKeys.add(normKey)) {
                 merged.add(item)
             }
@@ -158,19 +158,25 @@ class XuperRepository(context: Context) {
                 source = "piped"
             )
             item.source == "tmdb" || item.contentId.startsWith("tmdb_") -> {
-                val match = runCatching {
-                    magis.search(item.title).firstOrNull { it.isSeries == item.isSeries }
-                        ?: magis.search(item.title).firstOrNull()
-                }.getOrNull() ?: runCatching {
-                    movieZone.search(item.title).firstOrNull { it.isSeries == item.isSeries }
-                        ?: movieZone.search(item.title).firstOrNull()
-                }.getOrNull()
+                val magisCands = runCatching { magis.search(item.title) }.getOrDefault(emptyList())
+                val mzCands = runCatching { movieZone.search(item.title) }.getOrDefault(emptyList())
+                val addonCands = runCatching { addonManager.searchAll(item.title) }.getOrDefault(emptyList())
+                val match = com.xupertv.androidtv.data.ai.SmartCuratorEngine.findBestMatch(
+                    targetTitle = item.title,
+                    targetYear = item.year,
+                    targetIsSeries = item.isSeries,
+                    candidates = magisCands + mzCands + addonCands
+                )
                 if (match != null) {
-                    if (match.source == "moviezone") movieZone.detail(match) else magis.detail(match.contentId, match.isSeries)
+                    when {
+                        match.source == "addon" || match.contentId.startsWith("addon_") -> addonManager.detail(match.contentId, match)
+                        match.source == "moviezone" || match.contentId.startsWith("mz_") -> movieZone.detail(match)
+                        else -> magis.detail(match.contentId, match.isSeries)
+                    }
                 } else {
                     MediaDetail(
                         contentId = item.contentId, title = item.title, posterUrl = item.posterUrl,
-                        backdropUrl = item.backdropUrl, description = "Título en tendencia global (TMDB). Prueba buscarlo por nombre alternativo si no hay servidor aún.",
+                        backdropUrl = item.backdropUrl, description = "Estreno en tendencia global (TMDB). Aún no hay servidores disponibles para este título; prueba en Buscar o agrega un Addon.",
                         score = item.score, year = item.year, duration = "",
                         genres = if (item.isSeries) "Serie • Tendencia" else "Película • Tendencia",
                         cast = "", isSeries = item.isSeries, source = "tmdb"
