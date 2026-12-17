@@ -2069,20 +2069,53 @@ private fun CatalogContent(
             .filter { (ratings[it.contentId] ?: 0) >= 0 } // Hide "No es para mí" (-1)
     }
     val top10 = remember(allItems, ratings) {
-        allItems.sortedByDescending {
-            (it.score.toDoubleOrNull() ?: 0.0) + (if (ratings[it.contentId] == 1) 1.5 else 0.0)
-        }.take(10)
+        allItems
+            .filter { it.source != "archive" && it.source != "piped" }
+            .sortedByDescending {
+                (it.score.toDoubleOrNull() ?: 0.0) + (if (ratings[it.contentId] == 1) 1.5 else 0.0)
+            }.take(10)
     }
     val hasActiveFilters = selectedGenreId != "all" || selectedMood != SmartMood.NONE || catalogSort != CatalogSort.FEATURED || yearFilter != YearFilter.ALL
     val showBento = !hasActiveFilters && allItems.size >= 4
     val showTop10 = top10.size >= 5 && !hasActiveFilters
-    val lastWatched = history.firstOrNull { (ratings[it.item.contentId] ?: 0) >= 0 }?.item
-    val becauseYouWatched = remember(allItems, lastWatched, ratings) {
+    val tabIsAnime = title.contains("Anime", ignoreCase = true)
+    val tabIsSeries = title.contains("Series", ignoreCase = true)
+    val tabIsKids = title.contains("Kids", ignoreCase = true) || title.contains("Infantil", ignoreCase = true)
+    val lastWatched = history.firstOrNull { entry ->
+        if ((ratings[entry.item.contentId] ?: 0) < 0) return@firstOrNull false
+        val itemIsAnime = com.xupertv.androidtv.data.ai.SmartCuratorEngine.isLikelyAnime(entry.item)
+        when {
+            tabIsAnime -> itemIsAnime
+            tabIsSeries -> entry.item.isSeries && !itemIsAnime
+            tabIsKids -> com.xupertv.androidtv.data.ai.SmartCuratorEngine.isSafeForKids(entry.item)
+            else -> !entry.item.isSeries && !itemIsAnime
+        }
+    }?.item
+    val becauseYouWatched = remember(sections, lastWatched, ratings) {
         if (lastWatched == null) emptyList()
-        else allItems
-            .filter { it.contentId != lastWatched.contentId && (ratings[it.contentId] ?: 0) >= 0 }
-            .sortedByDescending { if (ratings[it.contentId] == 1) 1 else 0 }
-            .take(12)
+        else {
+            val topIds = sections.firstOrNull()?.items?.take(6)?.map { it.contentId }?.toSet().orEmpty()
+            val detailStub = MediaDetail(
+                contentId = lastWatched.contentId,
+                title = lastWatched.title,
+                posterUrl = lastWatched.posterUrl,
+                backdropUrl = lastWatched.backdropUrl,
+                description = "",
+                score = lastWatched.score,
+                year = lastWatched.year,
+                duration = "",
+                genres = "",
+                cast = "",
+                isSeries = lastWatched.isSeries,
+                source = lastWatched.source
+            )
+            com.xupertv.androidtv.data.ai.SmartCuratorEngine.recommendRelated(
+                detail = detailStub,
+                rawSections = sections,
+                ratings = ratings,
+                limit = 16
+            ).filterNot { it.contentId in topIds || it.source == "archive" || it.source == "piped" }.take(12)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

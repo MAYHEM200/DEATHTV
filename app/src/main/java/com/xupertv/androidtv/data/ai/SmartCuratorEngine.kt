@@ -108,6 +108,7 @@ object SmartCuratorEngine {
     )
 
     private val seriesTitleRegex = Regex("""(?i)\b(t\d+|temporada\s*\d+|season\s*\d+|s\d+e\d+|capitulo|episodio)\b""")
+    private val trailerJunkRegex = Regex("""(?i)(\(tr[aá]iler\)|^tr[aá]iler\b|\btr[aá]iler\s+oficial\b|\bteaser\b|una mirada extendida|detr[aá]s de c[aá]maras|making of|\bsneak peek\b|\badelanto\b)""")
 
     fun isLikelyAnime(item: MediaItem, sectionTitle: String = ""): Boolean {
         if (item.contentId.startsWith("mz_animes_") || item.source == "anilist" || item.contentId.startsWith("al_")) return true
@@ -151,6 +152,7 @@ object SmartCuratorEngine {
 
             val kept = sec.items.filter { item ->
                 val normTitle = normalize(item.title)
+                if (trailerJunkRegex.containsMatchIn(item.title)) return@filter false
                 val matchesTab = when (rootKey) {
                     "movies" -> {
                         val looksLikeSeries = item.isSeries || seriesTitleRegex.containsMatchIn(normTitle)
@@ -313,7 +315,13 @@ object SmartCuratorEngine {
         val daySeed = Calendar.getInstance().get(Calendar.DAY_OF_YEAR) + profileName.hashCode()
 
         val scored = allItems
-            .filterNot { watchedIds.contains(it.first.contentId) || dislikedIds.contains(it.first.contentId) }
+            .filterNot { (item, _) ->
+                watchedIds.contains(item.contentId) ||
+                    dislikedIds.contains(item.contentId) ||
+                    item.source == "archive" ||
+                    item.source == "piped" ||
+                    trailerJunkRegex.containsMatchIn(item.title)
+            }
             .map { (item, secTitle) ->
                 var score = (item.score.toDoubleOrNull() ?: 6.5) * 1.3
                 val normText = normalize("${item.title} $secTitle")
