@@ -9,6 +9,7 @@ import com.xupertv.androidtv.data.model.MediaItem
 import com.xupertv.androidtv.data.model.ResolvedStream
 import com.xupertv.androidtv.data.provider.AddonManager
 import com.xupertv.androidtv.data.provider.AniListClient
+import com.xupertv.androidtv.data.provider.DeathExclusiveCatalog
 import com.xupertv.androidtv.data.provider.InstalledAddon
 import com.xupertv.androidtv.data.provider.InternetArchiveClient
 import com.xupertv.androidtv.data.provider.JikanClient
@@ -64,9 +65,13 @@ class XuperRepository(context: Context) {
                 }
             }
             "movies" -> {
+                val exclusive = DeathExclusiveCatalog.items
                 val trending = runCatching { tmdb.fetchTrending("movie", 18) }.getOrDefault(emptyList())
                 if (trending.isNotEmpty()) {
                     curated.add(0, CatalogSection("Tendencias Mundiales • Películas", trending))
+                }
+                if (exclusive.isNotEmpty()) {
+                    curated.add(0, CatalogSection("Exclusivo DEATH TV", exclusive))
                 }
                 val classics = runCatching { archive.fetchClassics(rows = 16) }.getOrDefault(emptyList())
                 if (classics.isNotEmpty()) {
@@ -101,6 +106,7 @@ class XuperRepository(context: Context) {
         val archiveJob = async { runCatching { archive.fetchClassics(q, rows = 8) }.getOrDefault(emptyList()) }
         val pipedJob = async { runCatching { piped.searchVideos("$q trailer español", limit = 6) }.getOrDefault(emptyList()) }
         val addonJob = async { runCatching { addonManager.searchAll(q) }.getOrDefault(emptyList()) }
+        val exRes = DeathExclusiveCatalog.search(q)
         val mRes = magisJob.await()
         val mzRes = mzJob.await()
         val aRes = archiveJob.await()
@@ -108,7 +114,7 @@ class XuperRepository(context: Context) {
         val adRes = addonJob.await()
         val seenKeys = HashSet<String>()
         val merged = mutableListOf<MediaItem>()
-        for (item in mRes + mzRes + adRes + aRes + pRes) {
+        for (item in exRes + mRes + mzRes + adRes + aRes + pRes) {
             val normKey = "${item.title.lowercase().replace(Regex("\\(\\d{4}\\)"), "").trim()}_${item.isSeries}"
             if (seenKeys.add(normKey)) {
                 merged.add(item)
@@ -141,6 +147,7 @@ class XuperRepository(context: Context) {
 
     suspend fun getDetail(item: MediaItem): MediaDetail {
         val raw = when {
+            item.source == "death_exclusive" || item.contentId.startsWith("dtv_") -> DeathExclusiveCatalog.detail(item.contentId)
             item.source == "archive" || item.contentId.startsWith("ia_") -> archive.detail(item)
             item.source == "addon" || item.contentId.startsWith("addon_") -> addonManager.detail(item.contentId, item)
             item.source == "piped" || item.contentId.startsWith("piped_") -> MediaDetail(
@@ -165,10 +172,11 @@ class XuperRepository(context: Context) {
                     targetTitle = item.title,
                     targetYear = item.year,
                     targetIsSeries = item.isSeries,
-                    candidates = magisCands + mzCands + addonCands
+                    candidates = DeathExclusiveCatalog.items + magisCands + mzCands + addonCands
                 )
                 if (match != null) {
                     when {
+                        match.source == "death_exclusive" || match.contentId.startsWith("dtv_") -> DeathExclusiveCatalog.detail(match.contentId)
                         match.source == "addon" || match.contentId.startsWith("addon_") -> addonManager.detail(match.contentId, match)
                         match.source == "moviezone" || match.contentId.startsWith("mz_") -> movieZone.detail(match)
                         else -> magis.detail(match.contentId, match.isSeries)
@@ -230,6 +238,9 @@ class XuperRepository(context: Context) {
         source: String = "magis",
         episodeNumber: Int = 1
     ): ResolvedStream {
+        if (source == "death_exclusive" || contentId.startsWith("dtv_")) {
+            return DeathExclusiveCatalog.resolve(contentId)
+        }
         if (source == "archive" || contentId.startsWith("ia_")) {
             return archive.resolveVod(contentId, title)
         }
