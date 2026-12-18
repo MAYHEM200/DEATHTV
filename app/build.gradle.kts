@@ -39,9 +39,8 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
-      if (keystorePropsFile.exists()) {
-        signingConfig = signingConfigs.getByName("release")
-      }
+      // Usar firma debug para mantener compatibilidad con instalaciones previas sin conflicto de paquete
+      signingConfig = signingConfigs.getByName("debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
