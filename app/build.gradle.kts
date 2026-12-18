@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
+}
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+  if (keystorePropsFile.exists()) {
+    keystorePropsFile.inputStream().use { load(it) }
+  }
 }
 
 android {
@@ -11,13 +20,28 @@ android {
     applicationId = "com.deathtv.androidtv"
     minSdk = 24
     targetSdk = 37
-    versionCode = 28
-    versionName = "4.5.8"
+    versionCode = 29
+    versionName = "4.6.0"
+  }
+
+  signingConfigs {
+    create("release") {
+      if (keystorePropsFile.exists()) {
+        storeFile = file(keystoreProps.getProperty("storeFile", "death-tv-release.jks"))
+        storePassword = keystoreProps.getProperty("storePassword", "")
+        keyAlias = keystoreProps.getProperty("keyAlias", "")
+        keyPassword = keystoreProps.getProperty("keyPassword", "")
+      }
+    }
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      if (keystorePropsFile.exists()) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

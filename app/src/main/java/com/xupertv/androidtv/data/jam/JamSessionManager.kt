@@ -57,6 +57,7 @@ class JamSessionManager {
     companion object {
         const val DEFAULT_RTDB_URL = "https://jam-death-tv-default-rtdb.firebaseio.com"
         private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val ROOM_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
     }
 
     private val client = XuperHttpClient.apiClient
@@ -161,6 +162,7 @@ class JamSessionManager {
             isLocalHost = true
             _roomState.value = state
             startPolling(code)
+            pruneExpiredRoomsAsync()
             Result.success(state)
         } catch (e: Exception) {
             Result.failure(e)
@@ -279,6 +281,7 @@ class JamSessionManager {
         pollJob?.cancel()
         pollJob = null
         val code = activeCode
+        val wasHost = isLocalHost
         activeCode = null
         isLocalHost = false
         _roomState.value = null
@@ -290,6 +293,54 @@ class JamSessionManager {
                         .delete()
                         .build()
                     client.newCall(del).execute().close()
+
+                    // If host left or no members remain, delete the room node cleanly
+                    val checkReq = Request.Builder()
+                        .url("$DEFAULT_RTDB_URL/rooms/$code/members.json?shallow=true")
+                        .get()
+                        .build()
+                    val empty = client.newCall(checkReq).execute().use { resp ->
+                        val body = resp.body?.string()?.trim().orEmpty()
+                        body.isBlank() || body == "null" || body == "{}"
+                    }
+                    if (wasHost && empty) {
+                        client.newCall(
+                            Request.Builder().url("$DEFAULT_RTDB_URL/rooms/$code.json").delete().build()
+                        ).execute().close()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pruneExpiredRoomsAsync() {
+        scope.launch {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - ROOM_TTL_MS
+                val keysReq = Request.Builder()
+                    .url("$DEFAULT_RTDB_URL/rooms.json?shallow=true")
+                    .get()
+                    .build()
+                val roomKeys = client.newCall(keysReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching
+                    val raw = resp.body?.string()?.trim().orEmpty()
+                    if (raw.isBlank() || raw == "null") return@runCatching
+                    val obj = JSONObject(raw)
+                    obj.keys().asSequence().take(20).toList()
+                }
+                for (rk in roomKeys) {
+                    val tsReq = Request.Builder()
+                        .url("$DEFAULT_RTDB_URL/rooms/$rk/updatedAt.json")
+                        .get()
+                        .build()
+                    val updatedAt = client.newCall(tsReq).execute().use { r ->
+                        r.body?.string()?.trim()?.toLongOrNull() ?: 0L
+                    }
+                    if (updatedAt in 1 until cutoff || updatedAt == 0L) {
+                        client.newCall(
+                            Request.Builder().url("$DEFAULT_RTDB_URL/rooms/$rk.json").delete().build()
+                        ).execute().close()
+                    }
                 }
             }
         }
