@@ -30,6 +30,8 @@ import com.xupertv.androidtv.data.provider.InstalledAddon
 import com.xupertv.androidtv.data.repository.ServiceCheckResult
 import com.xupertv.androidtv.data.repository.XuperRepository
 import com.xupertv.androidtv.data.sync.CloudSyncManager
+import com.xupertv.androidtv.data.sync.CommunityPulseManager
+import com.xupertv.androidtv.data.sync.CommunityTrendingItem
 import java.io.File
 import com.xupertv.androidtv.tv.AndroidTvIntegration
 import com.xupertv.androidtv.ui.sound.TvSoundFx
@@ -152,7 +154,11 @@ data class XuperUiState(
     val heroPreviewContentId: String? = null,
     val jamRoom: JamRoomState? = null,
     val isJoiningJam: Boolean = false,
-    val jamError: String? = null
+    val jamError: String? = null,
+    val onlineUsersCount: Int = 0,
+    val communityTrending: List<CommunityTrendingItem> = emptyList(),
+    val publicJamRooms: List<JamRoomState> = emptyList(),
+    val isLoadingPublicJams: Boolean = false
 )
 
 class XuperViewModel(application: Application) : AndroidViewModel(application) {
@@ -162,6 +168,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val cloudSyncManager = CloudSyncManager(profileStore)
     private val downloadManager = OfflineDownloadManager(application)
     private val jamManager = JamSessionManager()
+    private val communityPulse = CommunityPulseManager()
     private val _uiState = MutableStateFlow(
         XuperUiState(
             profiles = profileStore.getProfiles(),
@@ -222,11 +229,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (profileStore.getCloudSyncConfig().githubToken.isNotBlank()) {
             syncCloudNow(silent = true)
         }
+        val isTv = application.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        communityPulse.start(if (isTv) "tv" else "mobile")
+        viewModelScope.launch {
+            communityPulse.onlineCount.collect { count ->
+                _uiState.update { it.copy(onlineUsersCount = count) }
+            }
+        }
+        viewModelScope.launch {
+            communityPulse.trendingToday.collect { list ->
+                _uiState.update { it.copy(communityTrending = list) }
+            }
+        }
     }
 
     override fun onCleared() {
         cloudSyncManager.stopLanSyncServer()
         jamManager.leaveRoom()
+        communityPulse.stop()
         super.onCleared()
     }
 
@@ -1360,6 +1380,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else _uiState.value.profileData
                 coroutineContext.ensureActive()
+                communityPulse.recordPlay(
+                    id = effectiveDetail.contentId,
+                    title = effectiveDetail.title,
+                    posterUrl = effectiveDetail.posterUrl,
+                    isSeries = effectiveDetail.isSeries,
+                    source = effectiveDetail.source
+                )
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1441,6 +1468,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else _uiState.value.profileData
                 coroutineContext.ensureActive()
+                communityPulse.recordPlay(
+                    id = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    isSeries = true,
+                    source = detail.source
+                )
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -1954,7 +1988,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- v4.3: Modo Jam (Watch Party tipo Rave con Firebase Realtime DB) ---
 
-    fun createJamFromDetail(detail: MediaDetail, episode: EpisodeItem? = null) {
+    fun createJamFromDetail(detail: MediaDetail, episode: EpisodeItem? = null, isPublic: Boolean = false) {
         playbackResolveJob?.cancel()
         previewJob?.cancel()
         playbackResolveJob = viewModelScope.launch {
@@ -1989,7 +2023,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     episodeTitle = targetEp?.title.orEmpty(),
                     streamUrl = stream.url,
                     isHls = stream.isHls,
-                    startPositionMs = 0L
+                    startPositionMs = 0L,
+                    isPublic = isPublic
                 )
 
                 roomRes.onFailure { err ->
@@ -2024,6 +2059,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else _uiState.value.profileData
                 coroutineContext.ensureActive()
+                communityPulse.recordPlay(
+                    id = detail.contentId,
+                    title = detail.title,
+                    posterUrl = detail.posterUrl,
+                    isSeries = detail.isSeries,
+                    source = detail.source
+                )
                 _uiState.update {
                     it.copy(
                         resolvingStream = false,
@@ -2185,5 +2227,36 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun leaveJamRoom() {
         jamManager.leaveRoom()
+    }
+
+    fun refreshPublicJamRooms() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingPublicJams = true) }
+            val rooms = jamManager.fetchPublicRooms()
+            _uiState.update { it.copy(publicJamRooms = rooms, isLoadingPublicJams = false) }
+        }
+    }
+
+    fun submitCommunityRequest(
+        type: String,
+        title: String,
+        note: String = "",
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val isTv = getApplication<Application>().packageManager
+            .hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        viewModelScope.launch {
+            val res = communityPulse.submitRequest(
+                type = type,
+                title = title,
+                note = note,
+                platform = if (isTv) "tv" else "mobile"
+            )
+            res.onSuccess {
+                onDone(true, if (type == "report") "¡Reporte enviado! Gracias por ayudar." else "¡Pedido enviado a la comunidad!")
+            }.onFailure { err ->
+                onDone(false, "No se pudo enviar: ${err.message}")
+            }
+        }
     }
 }

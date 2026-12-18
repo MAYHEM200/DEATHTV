@@ -20,8 +20,8 @@ android {
     applicationId = "com.deathtv.androidtv"
     minSdk = 24
     targetSdk = 37
-    versionCode = 29
-    versionName = "4.6.0"
+    versionCode = 30
+    versionName = "4.7.0"
   }
 
   signingConfigs {

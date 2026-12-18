@@ -306,7 +306,8 @@ fun XuperTvApp(
                             onDownloadEpisode = { ep -> vm.downloadMovieOrEpisode(detail, ep) },
                             onPlayOfflineDownload = { entry -> vm.playOfflineDownload(entry) },
                             onSearchActor = { actor -> vm.searchByActor(actor) },
-                            onCreateJam = { vm.createJamFromDetail(detail, null) },
+                            onCreateJam = { isPublic -> vm.createJamFromDetail(detail, null, isPublic) },
+                            onReportBroken = { note, onDone -> vm.submitCommunityRequest("report", detail.title, note, onDone) },
                             onPlayMovie = { vm.playMovie(detail, resumeFromHistory = true) },
                             onPlayFromStart = { vm.playMovie(detail, resumeFromHistory = false) },
                             onPlayEpisode = { ep -> vm.playEpisode(detail, ep) },
@@ -369,6 +370,8 @@ fun XuperTvApp(
                             onInstallAddon = { vm.installAddon(it) },
                             onRemoveAddon = { vm.removeAddon(it) },
                             onJoinJam = { vm.joinJamRoom(it) },
+                            onRefreshPublicJams = { vm.refreshPublicJamRooms() },
+                            onSubmitCommunityRequest = { t, title, note, cb -> vm.submitCommunityRequest(t, title, note, cb) },
                             onSelectProfile = { vm.selectProfile(it) },
                             onCreateProfile = { name, color, isKids, pin, style -> vm.createProfile(name, color, isKids, pin, style) },
                             onEditProfile = { id, name, color, isKids, pin, style -> vm.editProfile(id, name, color, isKids, pin, style) },
@@ -436,6 +439,8 @@ private fun MainShell(
     onInstallAddon: (String) -> Unit,
     onRemoveAddon: (String) -> Unit,
     onJoinJam: (String) -> Unit,
+    onRefreshPublicJams: () -> Unit,
+    onSubmitCommunityRequest: (String, String, String, (Boolean, String) -> Unit) -> Unit,
     onSelectProfile: (UserProfile) -> Unit,
     onCreateProfile: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
     onEditProfile: (profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit,
@@ -539,7 +544,10 @@ private fun MainShell(
                 profileName = state.activeProfile?.name ?: "Perfil",
                 isJoining = state.isJoiningJam,
                 error = state.jamError,
+                publicRooms = state.publicJamRooms,
+                isLoadingPublicRooms = state.isLoadingPublicJams,
                 firstFocusRequester = contentFocusRequester,
+                onRefreshPublicRooms = onRefreshPublicJams,
                 onJoinJam = onJoinJam
             )
 
@@ -616,7 +624,9 @@ private fun MainShell(
                 onCreateProfile = onCreateProfile,
                 onEditProfile = onEditProfile,
                 onDeleteProfile = onDeleteProfile,
-                onOpenProfilePicker = onSwitchProfile
+                onOpenProfilePicker = onSwitchProfile,
+                onlineUsersCount = state.onlineUsersCount,
+                onSubmitCommunityRequest = onSubmitCommunityRequest
             )
 
             else -> CatalogContent(
@@ -624,6 +634,7 @@ private fun MainShell(
                 sections = state.sections,
                 history = state.profileData.history,
                 ratings = state.profileData.ratings,
+                communityTrending = state.communityTrending,
                 heroPreviewStream = state.heroPreviewStream,
                 heroPreviewContentId = state.heroPreviewContentId,
                 focusedItem = state.focusedMediaItem,
@@ -872,6 +883,7 @@ private fun MainShell(
                 MobileTopBar(
                     activeProfile = state.activeProfile,
                     selectedTab = state.selectedTab,
+                    onlineUsersCount = state.onlineUsersCount,
                     barHeight = topBarHeight,
                     onSelectTab = onSelectTab,
                     onSwitchProfile = onSwitchProfile,
@@ -894,6 +906,7 @@ private fun MainShell(
                     TvTopUtilityBar(
                         activeThemeLabel = AppThemePreset.fromId(state.profileData.themePresetId).label,
                         selectedTab = state.selectedTab,
+                        onlineUsersCount = state.onlineUsersCount,
                         onOpenLive = { onSelectTab(if (state.selectedTab == NavTab.LIVE) NavTab.MOVIES else NavTab.LIVE) },
                         onOpenSearch = { onSelectTab(NavTab.SEARCH) },
                         onOpenSettings = { onSelectTab(NavTab.SETTINGS) },
@@ -954,6 +967,7 @@ private fun MainShell(
 private fun MobileTopBar(
     activeProfile: UserProfile?,
     selectedTab: NavTab,
+    onlineUsersCount: Int = 0,
     barHeight: androidx.compose.ui.unit.Dp = 58.dp,
     onSelectTab: (NavTab) -> Unit,
     onSwitchProfile: () -> Unit,
@@ -994,6 +1008,22 @@ private fun MobileTopBar(
             maxLines = 1,
             softWrap = false
         )
+        if (onlineUsersCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0x2210B981),
+                border = BorderStroke(1.dp, Color(0x5510B981)),
+                modifier = Modifier.padding(start = 4.dp)
+            ) {
+                Text(
+                    text = "● $onlineUsersCount",
+                    color = Color(0xFF34D399),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
         Spacer(Modifier.weight(1f))
         if (activeProfile?.isKids != true) {
             Box(
@@ -1148,6 +1178,7 @@ private fun MobileBottomNavBar(
 private fun TvTopUtilityBar(
     activeThemeLabel: String,
     selectedTab: NavTab,
+    onlineUsersCount: Int = 0,
     onOpenLive: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1179,6 +1210,10 @@ private fun TvTopUtilityBar(
             Text("DEATH TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
             Text("•", color = XuperColors.GoldPrimary, fontSize = 12.sp)
             Text(activeThemeLabel, color = XuperColors.GoldHighlight, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            if (onlineUsersCount > 0) {
+                Text("•", color = Color(0xFF34D399), fontSize = 12.sp)
+                Text("● $onlineUsersCount en línea", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
         }
 
         // Mode Switcher Pill (Videoteca & TV)
@@ -2039,6 +2074,7 @@ private fun CatalogContent(
     sections: List<CatalogSection>,
     history: List<WatchHistoryEntry>,
     ratings: Map<String, Int> = emptyMap(),
+    communityTrending: List<com.xupertv.androidtv.data.sync.CommunityTrendingItem> = emptyList(),
     heroPreviewStream: ResolvedStream? = null,
     heroPreviewContentId: String? = null,
     focusedItem: MediaItem?,
@@ -2240,6 +2276,35 @@ private fun CatalogContent(
                         }
                     }
 
+                    // 1.5 Lo más visto hoy en la comunidad (pulso en tiempo real)
+                    if (communityTrending.isNotEmpty() && !hasActiveFilters) {
+                        item(key = "community_trending_today") {
+                            Column {
+                                SectionAccentHeader("🔥 Lo más visto hoy en la comunidad")
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
+                                    itemsIndexed(communityTrending, key = { _, ct -> "ct_${ct.id}" }) { _, ct ->
+                                        val media = MediaItem(
+                                            contentId = ct.id,
+                                            title = ct.title,
+                                            posterUrl = ct.posterUrl,
+                                            isSeries = ct.isSeries,
+                                            score = "${ct.count}▶",
+                                            source = ct.source
+                                        )
+                                        MediaPosterCard(
+                                            item = media,
+                                            onFocused = { onItemFocused(media) },
+                                            onClick = { onSelectItem(media) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 2. Netflix-style Top 10 row
                     if (showTop10) {
                         item(key = "top_10_row") {
@@ -2304,9 +2369,13 @@ private fun JamLobbyContent(
     profileName: String,
     isJoining: Boolean,
     error: String?,
+    publicRooms: List<com.xupertv.androidtv.data.jam.JamRoomState> = emptyList(),
+    isLoadingPublicRooms: Boolean = false,
     firstFocusRequester: FocusRequester,
+    onRefreshPublicRooms: () -> Unit = {},
     onJoinJam: (String) -> Unit
 ) {
+    LaunchedEffect(Unit) { onRefreshPublicRooms() }
     val deviceUi = LocalDeviceUiMode.current
     val isCompact = deviceUi.isCompactPhone
     var codeInput by remember { mutableStateOf("") }
@@ -2415,6 +2484,85 @@ private fun JamLobbyContent(
                         color = XuperColors.TextMuted,
                         fontSize = 11.sp
                     )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = XuperColors.SurfaceCard,
+                border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(if (isCompact) 14.dp else 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "🌐 Salas Públicas Abiertas",
+                            color = XuperColors.GoldHighlight,
+                            fontSize = if (isCompact) 15.sp else 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TvActionButton(
+                            label = if (isLoadingPublicRooms) "Buscando..." else "Actualizar",
+                            primary = false,
+                            onClick = { if (!isLoadingPublicRooms) onRefreshPublicRooms() }
+                        )
+                    }
+                    if (publicRooms.isEmpty()) {
+                        Text(
+                            text = if (isLoadingPublicRooms) "Buscando salas activas..." else "No hay salas públicas abiertas ahora mismo. ¡Crea una desde cualquier película!",
+                            color = XuperColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        publicRooms.forEach { room ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = XuperColors.SurfaceElevated,
+                                border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = room.title,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Anfitrión: ${room.hostName} • 👥 ${room.memberCount} viendo • Código: ${room.code}",
+                                            color = XuperColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TvActionButton(
+                                        label = "Entrar",
+                                        primary = true,
+                                        onClick = { if (!isJoining) onJoinJam(room.code) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3760,7 +3908,8 @@ private fun DetailScreen(
     onDownloadEpisode: (EpisodeItem) -> Unit = {},
     onPlayOfflineDownload: (OfflineDownloadEntry) -> Unit = {},
     onSearchActor: (String) -> Unit = {},
-    onCreateJam: () -> Unit = {},
+    onCreateJam: (Boolean) -> Unit = {},
+    onReportBroken: (note: String, onDone: (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onPlayMovie: () -> Unit,
     onPlayFromStart: () -> Unit = onPlayMovie,
     onPlayEpisode: (EpisodeItem) -> Unit,
@@ -3773,6 +3922,8 @@ private fun DetailScreen(
     val listState = rememberLazyListState()
     var heroButtonFocused by remember { mutableStateOf(true) }
     var heroFocusTick by remember { mutableIntStateOf(0) }
+    var jamPublicMode by remember { mutableStateOf(false) }
+    var reportStatus by remember(detail.contentId) { mutableStateOf<String?>(null) }
     val heroKeepTopModifier = Modifier.onFocusChanged {
         heroButtonFocused = it.hasFocus
         if (it.isFocused) heroFocusTick++
@@ -4037,10 +4188,16 @@ private fun DetailScreen(
                                         )
                                     }
                                     TvActionButton(
-                                        label = "🎉 Crear Jam",
+                                        label = if (jamPublicMode) "🌐 Crear Jam Pública" else "🎉 Crear Jam",
                                         primary = false,
                                         modifier = heroKeepTopModifier,
-                                        onClick = onCreateJam
+                                        onClick = { onCreateJam(jamPublicMode) }
+                                    )
+                                    TvActionButton(
+                                        label = if (jamPublicMode) "🌐 Pública" else "🔒 Privada",
+                                        primary = jamPublicMode,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { jamPublicMode = !jamPublicMode }
                                     )
                                     if (!detail.isSeries) {
                                         val dlLabel = when (movieDownload?.status) {
@@ -4087,11 +4244,26 @@ private fun DetailScreen(
                                         onClick = onWatchTrailer
                                     )
                                     TvActionButton(
+                                        label = if (reportStatus != null) "✓ Reportado" else "⚠ Reportar",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = {
+                                            if (reportStatus == null) {
+                                                onReportBroken("source=${detail.source} id=${detail.contentId}") { _, msg ->
+                                                    reportStatus = msg
+                                                }
+                                            }
+                                        }
+                                    )
+                                    TvActionButton(
                                         label = "Volver",
                                         primary = false,
                                         modifier = heroKeepTopModifier,
                                         onClick = onBack
                                     )
+                                }
+                                if (!reportStatus.isNullOrBlank()) {
+                                    Text(reportStatus!!, color = Color(0xFF34D399), fontSize = 12.sp)
                                 }
                             }
                         } else {
@@ -4119,10 +4291,18 @@ private fun DetailScreen(
                                 }
                                 item {
                                     TvActionButton(
-                                        label = "🎉 Crear Jam",
+                                        label = if (jamPublicMode) "🌐 Crear Jam Pública" else "🎉 Crear Jam",
                                         primary = false,
                                         modifier = heroKeepTopModifier,
-                                        onClick = onCreateJam
+                                        onClick = { onCreateJam(jamPublicMode) }
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = if (jamPublicMode) "🌐 Pública" else "🔒 Privada",
+                                        primary = jamPublicMode,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = { jamPublicMode = !jamPublicMode }
                                     )
                                 }
                                 if (!detail.isSeries) {
@@ -4177,6 +4357,20 @@ private fun DetailScreen(
                                         primary = false,
                                         modifier = heroKeepTopModifier,
                                         onClick = onWatchTrailer
+                                    )
+                                }
+                                item {
+                                    TvActionButton(
+                                        label = if (reportStatus != null) "✓ Reportado" else "⚠ Reportar",
+                                        primary = false,
+                                        modifier = heroKeepTopModifier,
+                                        onClick = {
+                                            if (reportStatus == null) {
+                                                onReportBroken("source=${detail.source} id=${detail.contentId}") { _, msg ->
+                                                    reportStatus = msg
+                                                }
+                                            }
+                                        }
                                     )
                                 }
                                 item {

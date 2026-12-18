@@ -283,9 +283,16 @@ fun TvPlayerScreen(
     val tracksPanelFocus = remember { FocusRequester() }
 
     val exoPlayer = remember(stream) {
-        val mediaClient = XuperHttpClient.buildMediaClient(stream.headers)
+        val effectiveHeaders = buildMap {
+            putAll(stream.headers)
+            if (keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            }
+        }
+        val mediaClient = XuperHttpClient.buildMediaClient(effectiveHeaders)
         val dataSourceFactory = OkHttpDataSource.Factory(mediaClient)
-            .setDefaultRequestProperties(stream.headers)
+            .setUserAgent(effectiveHeaders["User-Agent"] ?: effectiveHeaders["user-agent"] ?: "Mozilla/5.0")
+            .setDefaultRequestProperties(effectiveHeaders)
         // Fast-Start Cinema LoadControl: starts playback in ~700ms instead of default 2500ms
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -485,7 +492,14 @@ fun TvPlayerScreen(
                     loadCandidate(urlIndex)
                 } else {
                     isBuffering = false
-                    errorMessage = "Error de reproducción: ${error.errorCodeName}"
+                    val cause = error.cause
+                    errorMessage = if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                        cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+                    ) {
+                        "Señal caída o bloqueada (HTTP ${cause.responseCode}). Prueba otro canal o usa 'Comprobar señales'."
+                    } else {
+                        "Error de reproducción: ${error.errorCodeName}"
+                    }
                     showOverlay = true
                 }
             }

@@ -49,6 +49,7 @@ data class JamRoomState(
     val playbackSpeed: Float = 1.0f,
     val updatedAt: Long = System.currentTimeMillis(),
     val memberCount: Int = 1,
+    val isPublic: Boolean = false,
     val messages: List<JamChatMessage> = emptyList()
 )
 
@@ -94,7 +95,8 @@ class JamSessionManager {
         episodeTitle: String = "",
         streamUrl: String = "",
         isHls: Boolean = false,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        isPublic: Boolean = false
     ): Result<JamRoomState> = withContext(Dispatchers.IO) {
         try {
             leaveRoom()
@@ -120,6 +122,7 @@ class JamSessionManager {
                 put("positionMs", startPositionMs)
                 put("playbackSpeed", 1.0)
                 put("updatedAt", now)
+                put("isPublic", isPublic)
                 put("members", JSONObject().apply {
                     put(deviceId, JSONObject().put("name", hostName).put("lastSeen", now))
                 })
@@ -155,7 +158,8 @@ class JamSessionManager {
                 positionMs = startPositionMs,
                 playbackSpeed = 1.0f,
                 updatedAt = now,
-                memberCount = 1
+                memberCount = 1,
+                isPublic = isPublic
             )
             activeCode = code
             activeUserName = hostName
@@ -443,8 +447,29 @@ class JamSessionManager {
                 playbackSpeed = o.optDouble("playbackSpeed", 1.0).toFloat(),
                 updatedAt = o.optLong("updatedAt", now),
                 memberCount = activeMembers.coerceAtLeast(1),
+                isPublic = o.optBoolean("isPublic", false),
                 messages = msgs.sortedBy { it.timestamp }.takeLast(30)
             )
         }
+    }
+
+    suspend fun fetchPublicRooms(): List<JamRoomState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$DEFAULT_RTDB_URL/rooms.json?shallow=true")
+                .get()
+                .build()
+            val codes = client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful || raw.isBlank() || raw == "null") return@use emptyList<String>()
+                JSONObject(raw).keys().asSequence().toList().take(25)
+            }
+            val now = System.currentTimeMillis()
+            codes.mapNotNull { code ->
+                runCatching { fetchRoomSnapshot(code, localHost = false) }.getOrNull()
+            }.filter { room ->
+                room.isPublic && (now - room.updatedAt) <= ROOM_TTL_MS
+            }.sortedByDescending { it.memberCount }
+        }.getOrDefault(emptyList())
     }
 }

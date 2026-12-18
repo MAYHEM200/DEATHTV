@@ -1,8 +1,11 @@
 package com.xupertv.androidtv.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +61,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import com.xupertv.androidtv.R
+import com.xupertv.androidtv.data.sync.CommunityPulseManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -120,10 +130,18 @@ fun SettingsScreen(
     onCreateProfile: (name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit = { _, _, _, _, _ -> },
     onEditProfile: (profileId: String, name: String, colorHex: Long, isKids: Boolean, pin: String, avatarStyle: String) -> Unit = { _, _, _, _, _, _ -> },
     onDeleteProfile: (String) -> Unit = {},
-    onOpenProfilePicker: () -> Unit = {}
+    onOpenProfilePicker: () -> Unit = {},
+    onlineUsersCount: Int = 0,
+    onSubmitCommunityRequest: (type: String, title: String, note: String, onDone: (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> }
 ) {
     val uiMode = LocalDeviceUiMode.current
     val isCompact = uiMode.isPhone || uiMode.isCompactWidth
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var showDonationQr by remember { mutableStateOf(false) }
+    var showRequestModal by remember { mutableStateOf(false) }
+    var showWhatsappInfo by remember { mutableStateOf(false) }
+    var copiedNuKey by remember { mutableStateOf(false) }
     var m3uName by remember { mutableStateOf("") }
     var m3uUrl by remember { mutableStateOf("") }
     var pinInput by remember(activeProfile?.id, activeProfile?.pin) { mutableStateOf(activeProfile?.pin.orEmpty()) }
@@ -135,7 +153,7 @@ fun SettingsScreen(
     var confirmDeleteProfile by remember { mutableStateOf<UserProfile?>(null) }
     val listState = rememberLazyListState()
 
-    val hasProfileModal = pendingPinProfile != null || showCreateProfile || editingProfile != null || confirmDeleteProfile != null
+    val hasProfileModal = pendingPinProfile != null || showCreateProfile || editingProfile != null || confirmDeleteProfile != null || showDonationQr || showRequestModal || showWhatsappInfo
     var wasModalOpen by remember { mutableStateOf(false) }
     LaunchedEffect(hasProfileModal) {
         if (hasProfileModal) {
@@ -162,6 +180,9 @@ fun SettingsScreen(
                 editingProfile = null
                 onClearProfileError()
             }
+            showDonationQr -> showDonationQr = false
+            showRequestModal -> showRequestModal = false
+            showWhatsappInfo -> showWhatsappInfo = false
         }
     }
 
@@ -975,6 +996,67 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Comunidad WhatsApp, Pedidos y Apoyo Discreto
+        item {
+            SettingsCard(title = "Comunidad y Proyecto") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "DEATH TV es 100% gratis, sin anuncios ni rastreo.",
+                        color = XuperColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onlineUsersCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x2210B981),
+                            border = BorderStroke(1.dp, Color(0x6610B981))
+                        ) {
+                            Text(
+                                text = "● $onlineUsersCount en línea",
+                                color = Color(0xFF34D399),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvFocusButton(
+                        onClick = {
+                            if (uiMode.isTv) {
+                                showWhatsappInfo = true
+                            } else {
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(CommunityPulseManager.WHATSAPP_COMMUNITY_URL))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.isSuccess
+                                if (!opened) showWhatsappInfo = true
+                            }
+                        },
+                        containerColor = Color(0xFF065F46)
+                    ) { Text("Comunidad WhatsApp", color = Color.White, fontWeight = FontWeight.Bold) }
+                    TvFocusButton(
+                        onClick = { showRequestModal = true },
+                        containerColor = XuperColors.SurfaceElevated
+                    ) { Text("Pedir título / Reportar", color = Color.White, fontWeight = FontWeight.SemiBold) }
+                    TvFocusButton(
+                        onClick = {
+                            copiedNuKey = false
+                            showDonationQr = true
+                        },
+                        containerColor = XuperColors.SurfaceElevated
+                    ) { Text("Apoyar proyecto (QR)", color = XuperColors.TextWarm, fontWeight = FontWeight.Medium) }
+                }
+            }
+        }
         }
         }
 
@@ -1000,6 +1082,9 @@ fun SettingsScreen(
                                 editingProfile = null
                                 onClearProfileError()
                             }
+                            showDonationQr -> showDonationQr = false
+                            showRequestModal -> showRequestModal = false
+                            showWhatsappInfo -> showWhatsappInfo = false
                         }
                     }
                     .padding(16.dp),
@@ -1113,6 +1198,210 @@ fun SettingsScreen(
                                     editingProfile = null
                                 }
                             )
+                        }
+                        showDonationQr -> {
+                            val closeFocus = remember { FocusRequester() }
+                            LaunchedEffect(Unit) { if (uiMode.isTv) runCatching { closeFocus.requestFocus() } }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = XuperColors.SurfaceCard,
+                                border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+                                modifier = Modifier.widthIn(max = 420.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        "Apoyo 100% Voluntario",
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "DEATH TV siempre será gratis y sin anuncios. Si deseas invitar un café para mantener servidores:",
+                                        color = XuperColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                    Image(
+                                        painter = painterResource(id = R.drawable.qr_nu_donacion),
+                                        contentDescription = "QR Nu @BPA301",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .size(210.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color.White)
+                                    )
+                                    Text(
+                                        "Tu Llave Nu: ${CommunityPulseManager.NU_DONATION_KEY}",
+                                        color = Color(0xFFC084FC),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        TvFocusButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(CommunityPulseManager.NU_DONATION_KEY))
+                                                copiedNuKey = true
+                                            },
+                                            containerColor = Color(0xFF6D28D9)
+                                        ) {
+                                            Text(
+                                                if (copiedNuKey) "¡Llave copiada!" else "Copiar ${CommunityPulseManager.NU_DONATION_KEY}",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        TvFocusButton(
+                                            onClick = { showDonationQr = false },
+                                            modifier = Modifier.focusRequester(closeFocus),
+                                            containerColor = XuperColors.SurfaceElevated
+                                        ) { Text("Cerrar", color = Color.White) }
+                                    }
+                                }
+                            }
+                        }
+                        showWhatsappInfo -> {
+                            var copiedWa by remember { mutableStateOf(false) }
+                            val closeFocus = remember { FocusRequester() }
+                            LaunchedEffect(Unit) { if (uiMode.isTv) runCatching { closeFocus.requestFocus() } }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = XuperColors.SurfaceCard,
+                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.5f)),
+                                modifier = Modifier.widthIn(max = 440.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("Comunidad WhatsApp DEATH TV", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Únete desde tu celular para enterarte de estrenos, reportar fallos y proponer ideas:",
+                                        color = XuperColors.TextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = XuperColors.SurfaceElevated,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            CommunityPulseManager.WHATSAPP_COMMUNITY_URL,
+                                            color = Color(0xFF34D399),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                                    ) {
+                                        TvFocusButton(
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(CommunityPulseManager.WHATSAPP_COMMUNITY_URL))
+                                                copiedWa = true
+                                            },
+                                            containerColor = Color(0xFF065F46)
+                                        ) { Text(if (copiedWa) "¡Enlace copiado!" else "Copiar enlace", color = Color.White, fontWeight = FontWeight.Bold) }
+                                        TvFocusButton(
+                                            onClick = { showWhatsappInfo = false },
+                                            modifier = Modifier.focusRequester(closeFocus),
+                                            containerColor = XuperColors.SurfaceElevated
+                                        ) { Text("Cerrar", color = Color.White) }
+                                    }
+                                }
+                            }
+                        }
+                        showRequestModal -> {
+                            var reqType by remember { mutableStateOf("request") }
+                            var reqTitle by remember { mutableStateOf("") }
+                            var reqNote by remember { mutableStateOf("") }
+                            var reqFeedback by remember { mutableStateOf<String?>(null) }
+                            var isSending by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = XuperColors.SurfaceCard,
+                                border = BorderStroke(1.dp, XuperColors.BorderSubtle),
+                                modifier = Modifier.widthIn(max = 460.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("Pedir Título o Reportar Fallo", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TvFocusButton(
+                                            onClick = { reqType = "request" },
+                                            containerColor = if (reqType == "request") XuperColors.GoldPrimary else XuperColors.SurfaceElevated,
+                                            selected = reqType == "request"
+                                        ) { Text("Pedir película/serie", color = Color.White) }
+                                        TvFocusButton(
+                                            onClick = { reqType = "report" },
+                                            containerColor = if (reqType == "report") Color(0xFFB91C1C) else XuperColors.SurfaceElevated,
+                                            selected = reqType == "report"
+                                        ) { Text("Reportar enlace caído", color = Color.White) }
+                                    }
+                                    OutlinedTextField(
+                                        value = reqTitle,
+                                        onValueChange = { reqTitle = it },
+                                        singleLine = true,
+                                        label = { Text("Título de la película o serie", color = XuperColors.TextSecondary) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = Color.White,
+                                            unfocusedTextColor = Color.White,
+                                            focusedBorderColor = XuperColors.GoldPrimary,
+                                            unfocusedBorderColor = XuperColors.BorderSubtle
+                                        )
+                                    )
+                                    OutlinedTextField(
+                                        value = reqNote,
+                                        onValueChange = { reqNote = it },
+                                        maxLines = 2,
+                                        label = { Text("Detalle opcional (año, idioma, servidor...)", color = XuperColors.TextSecondary) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedTextColor = Color.White,
+                                            unfocusedTextColor = Color.White,
+                                            focusedBorderColor = XuperColors.GoldPrimary,
+                                            unfocusedBorderColor = XuperColors.BorderSubtle
+                                        )
+                                    )
+                                    if (!reqFeedback.isNullOrBlank()) {
+                                        Text(reqFeedback!!, color = Color(0xFF34D399), fontSize = 12.sp)
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                                    ) {
+                                        TvFocusButton(
+                                            onClick = { showRequestModal = false },
+                                            containerColor = XuperColors.SurfaceElevated
+                                        ) { Text("Cerrar", color = Color.White) }
+                                        TvFocusButton(
+                                            onClick = {
+                                                if (!isSending && reqTitle.isNotBlank()) {
+                                                    isSending = true
+                                                    onSubmitCommunityRequest(reqType, reqTitle, reqNote) { ok, msg ->
+                                                        isSending = false
+                                                        reqFeedback = msg
+                                                        if (ok) {
+                                                            reqTitle = ""
+                                                            reqNote = ""
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            containerColor = XuperColors.GoldPrimary
+                                        ) { Text(if (isSending) "Enviando..." else "Enviar", color = Color.White, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
